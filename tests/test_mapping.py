@@ -242,3 +242,10 @@ def test_stress_levels_only_on_a_day_with_stress_data():
     assert not any(code.startswith("GarminStress") for code in custom)
     _, today = map_wellness(sample(), date(2026, 10, 8), date(2026, 10, 8))     # the running day: no totals yet
     assert "GarminStressRestMinutes" not in today and "GarminStressMax" not in today
+
+
+def test_large_endurance_score():
+    data = sample()
+    data["data"]["endurance_score"][0]["overallScore"] = 11554        # test a value greater than 10000
+    nat, custom = map_wellness(data, date(2026, 10, 7), date(2026, 10, 8))
+    assert custom["GarminEnduranceScore"] == 11554

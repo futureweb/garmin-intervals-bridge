@@ -336,7 +336,7 @@ def map_wellness(snapshot: dict, target: date, today: date, profile: str = "all"
     put(custom, "GarminVO2MaxCycling", choose(maximum, ("cycling", "vo2MaxPreciseValue"),
                                                ("cycling", "vo2MaxValue"), high=100), high=100)
     put(custom, "GarminEnduranceScore",
-        choose(endurance, ("overallScore",), ("enduranceScore",), high=10000), high=10000)
+        choose(endurance, ("overallScore",), ("enduranceScore",), high=20000), high=20000)
     put(custom, "GarminHillScore", choose(hill, ("overallScore",), high=100), high=100)
     put(custom, "GarminHillStrength", choose(hill, ("strengthScore",), high=100), high=100)
     put(custom, "GarminHillEndurance", choose(hill, ("enduranceScore",), high=100), high=100)
