@@ -406,7 +406,8 @@ def map_wellness(snapshot: dict, target: date, today: date, profile: str = "all"
     # Energy totals change all day; only import after the day has finished.
     if target < today:
         # A day without a device reports 0 steps: no measurement, and Intervals refuses it (HTTP 422).
-        put(native, "steps", choose(stats, ("totalSteps",), low=1, high=100000), low=1, high=100000)
+        # a 100-mile race or a 24-hour run takes well over 100,000 steps
+        put(native, "steps", choose(stats, ("totalSteps",), low=1, high=300000), low=1, high=300000)
         floors = choose(stats, ("floorsAscended",), high=5000)
         if floors is not None:
             put(native, "floorsClimbed", round(floors), high=5000)      # Garmin reports a fraction
@@ -450,8 +451,9 @@ def map_wellness(snapshot: dict, target: date, today: date, profile: str = "all"
             choose(stats, ("vigorousIntensityMinutes",), high=1440), high=1440)
         put(custom, "BodyBatteryMax", choose(stats, ("bodyBatteryHighestValue",), high=100), high=100)
         put(custom, "BodyBatteryMin", choose(stats, ("bodyBatteryLowestValue",), high=100), high=100)
-        put(custom, "GarminBodyBatteryCharged", choose(battery, ("charged",), high=100), high=100)
-        put(custom, "GarminBodyBatteryDrained", choose(battery, ("drained",), high=100), high=100)
+        # the day's totals, not a level: a nap charges again what the afternoon drains again, so past 100
+        put(custom, "GarminBodyBatteryCharged", choose(battery, ("charged",), high=200), high=200)
+        put(custom, "GarminBodyBatteryDrained", choose(battery, ("drained",), high=200), high=200)
         # 0 ml is "nothing logged", not "drank nothing": leave the day empty (as with food)
         volume_ml = choose(hydration, ("valueInML",), low=1, high=30000)
         if volume_ml is not None:

@@ -249,3 +249,16 @@ def test_large_endurance_score():
     data["data"]["endurance_score"][0]["overallScore"] = 11554        # test a value greater than 10000
     nat, custom = map_wellness(data, date(2026, 10, 7), date(2026, 10, 8))
     assert custom["GarminEnduranceScore"] == 11554
+
+
+def test_day_totals_past_the_old_limits():
+    # Body Battery charged/drained are a day's totals, not a level: a nap charges again what the afternoon
+    # drains again (102 charged seen in a real archive); a 100-mile race takes far more than 100,000 steps
+    data = sample()
+    data["data"]["body_battery"][0].update(charged=102, drained=131)
+    data["data"]["stats"]["totalSteps"] = 162000
+    native, custom = map_wellness(data, date(2026, 10, 7), date(2026, 10, 8))
+    assert custom["GarminBodyBatteryCharged"] == 102 and custom["GarminBodyBatteryDrained"] == 131
+    assert native["steps"] == 162000
+    data["data"]["body_battery"][0].update(charged=5000)                   # still no garbage
+    assert "GarminBodyBatteryCharged" not in map_wellness(data, date(2026, 10, 7), date(2026, 10, 8))[1]
