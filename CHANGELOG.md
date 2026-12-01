@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.12.23 — 2026-12-01
+
+Endurance scores above 10,000 arrive again, and so do Body Battery totals above 100 and step counts above 100,000.
+
+### Fixed
+
+- **Garmin Endurance Score above 10,000** (thanks rbolsius, #25, #26): the bridge took a score above 10,000
+  for a wrong value and left it out, so the field stopped arriving once a score passed it (the health check
+  named it). Garmin's gauge ends near 10,000 for many people, but the score goes on above it. The limit is
+  now 20,000.
+- **Body Battery charged and drained above 100**: they are the day's totals, not a level – a nap charges
+  again what the afternoon drains again – and a day above 100 was left empty. Now up to 200.
+- **Steps above 100,000** (a 100-mile race, a 24-hour run): now up to 300,000.
+
+Days left empty come from the archive, without a Garmin request: `backfill --scope wellness --from …
+--from-archive --apply`, or *Actions → The past → Wellness from the archive*.
+
+### Changed
+
+- **garminconnect 0.3.21 or newer** (the Garmin library): its mobile sign-in works again – since April Garmin
+  had answered it with HTTP 429, and every sign-in took a slower way – and a network or server error while
+  signing in no longer counts as a rejected session. The update brings it along.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app. Nothing to configure.
+
 ## 0.12.22 — 2026-11-28
 
 Blood pressure from Garmin into Intervals.
