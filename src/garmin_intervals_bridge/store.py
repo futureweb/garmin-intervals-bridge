@@ -100,6 +100,15 @@ class Store:
                 return str(row[0])
         return None
 
+    def garmin_id_for(self, intervals_id: str) -> str | None:
+        """The Garmin activity behind an Intervals activity the bridge enriched or uploaded, if it knows it."""
+        for table in ("enrichment", "activity"):
+            row = self.db.execute(f"SELECT garmin_id FROM {table} WHERE intervals_id=? ORDER BY updated DESC LIMIT 1",
+                                  (intervals_id,)).fetchone()
+            if row and row[0]:
+                return str(row[0])
+        return None
+
     def activity_row(self, garmin_id: str) -> tuple[str | None, str | None]:
         """(status, Intervals id) of the activity table alone – what an upload or swap did."""
         row = self.db.execute("SELECT status, intervals_id FROM activity WHERE garmin_id=?", (garmin_id,)).fetchone()

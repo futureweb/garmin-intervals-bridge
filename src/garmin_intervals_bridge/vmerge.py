@@ -1,0 +1,639 @@
+"""Virtual-ride merge: the route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session.
+
+On the trainer the Garmin device and the virtual platform record the same ride. The Garmin recording
+holds what the athlete's own sensors measured – power meter, heart rate, developer fields,
+Performance Condition, Stamina; the virtual one the ride through the virtual world – position,
+distance, speed, elevation. The bridge writes those four streams into the Garmin activity in
+Intervals (PUT streams). The Garmin file stays as it is, so Intervals' "Reprocess file" undoes it;
+after a reprocess the bridge writes them again, from its own copy of the virtual ride.
+
+Fail closed, like the enrich step: exactly one virtual ride must overlap the Garmin one, and the
+two recordings are lined up on a signal both carry (power, else cadence, else heart rate) – never
+on the clocks alone: a head unit kept indoors for weeks drifts by seconds.
+
+Optional, each behind its own setting: the virtual ride's power as the custom stream TrainerPower
+(power meter against trainer), and deleting the virtual ride once its route is on the Garmin
+activity – otherwise Intervals counts the session's load twice.
+"""
+from __future__ import annotations
+
+import bisect
+import gzip
+import json
+import logging
+import math
+import re
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from .fit import FIT_EPOCH, decode_fit
+from .times import parse_utc
+
+log = logging.getLogger(__name__)
+
+RIDE_TYPES = ("Ride", "VirtualRide")
+# what the activity list has to carry for the pairing (a poll asks for less)
+LIST_FIELDS = ["id", "start_date", "elapsed_time", "moving_time", "type", "source", "device_name",
+               "stream_types", "external_id"]
+BASE_STREAMS = ["time", "watts", "cadence", "heartrate"]
+PARTNER_STREAMS = ["time", "watts", "cadence", "heartrate", "distance", "velocity_smooth", "altitude", "latlng"]
+WRITTEN = ["distance", "velocity_smooth", "altitude", "latlng"]
+
+MIN_OVERLAP = 0.8          # of the Garmin recording's elapsed time, covered by the virtual ride
+SEARCH_SECONDS = 120       # clock difference searched in both directions
+ALIGN_SIGNALS = ("watts", "cadence", "heartrate")
+MIN_PAIRS = 120            # seconds both recordings carry the signal, for one candidate offset
+# correlation the best offset needs; heart rate is smooth, two unrelated curves can look alike
+MIN_R = {"watts": 0.8, "cadence": 0.8, "heartrate": 0.95}
+PEAK_WIDTH = 10            # every offset further away than this from the best one ...
+PEAK_RATIO = 2.0           # ... must miss a perfect match at least this many times as far (1 - r): a broad
+                           # peak (heart rate: r 0.999 at the right second, 0.986 twelve seconds off) still counts
+MIN_COVERAGE = 0.8         # Garmin time points the virtual ride covers after the alignment
+GAP_SECONDS = 5            # a virtual sample further away than this: no speed there
+
+STATE_KEY = "vmerge:"              # + Garmin activity's Intervals id: what was merged into it
+PARTNER_KEY = "vmerge-partner:"    # + virtual ride's Intervals id: the Garmin activity it went into
+DELETE_KEY = "vmerge-delete:"      # + virtual ride's Intervals id: a delete to try again
+TRAINER_POWER = "TrainerPower"
+SEMICIRCLES = 180.0 / 2 ** 31
+_ID = re.compile(r"i?\d{1,20}")
+
+
+@dataclass
+class Track:
+    """One recording on absolute time: Unix seconds, ascending, and the values at those seconds."""
+    ts: list[float] = field(default_factory=list)
+    series: dict[str, list] = field(default_factory=dict)
+    origin: str = ""
+
+    def has(self, key: str) -> bool:
+        return any(isinstance(v, (int, float)) for v in self.series.get(key) or [])
+
+    def to_json(self) -> dict:
+        return {"ts": self.ts, "series": self.series, "origin": self.origin}
+
+    @classmethod
+    def from_json(cls, obj: dict) -> Track:
+        return cls(list(obj.get("ts") or []), dict(obj.get("series") or {}), str(obj.get("origin") or ""))
+
+
+# ---------------------------------------------------------------------------
+# Which two activities
+# ---------------------------------------------------------------------------
+
+def garmin_device(name: Any) -> bool:
+    """Recorded on a Garmin device: Intervals names them "GARMIN EDGE_1040", "Garmin Edge 1040" ..."""
+    return str(name or "").strip().lower().startswith("garmin")
+
+
+def _span(item: dict) -> tuple[datetime, datetime] | None:
+    start = parse_utc(item.get("start_date"))
+    seconds = item.get("elapsed_time") or item.get("moving_time")
+    if start is None or not isinstance(seconds, (int, float)) or seconds <= 0:
+        return None
+    return start, start + timedelta(seconds=float(seconds))
+
+
+def base_problem(base: dict) -> str | None:
+    """Why this activity cannot take a virtual ride's route; None when it can."""
+    if base.get("type") not in RIDE_TYPES:
+        return f"not a ride ({base.get('type') or 'no type'})"
+    if not garmin_device(base.get("device_name")):
+        return f"not recorded on a Garmin device ({base.get('device_name') or 'unknown device'})"
+    if "latlng" in (base.get("stream_types") or []):
+        return "it has a GPS track of its own"
+    if _span(base) is None:
+        return "no start or duration"
+    return None
+
+
+def overlap(base: dict, other: dict) -> float:
+    """The part of the base recording's elapsed time the other one covers (0..1)."""
+    a, b = _span(base), _span(other)
+    if a is None or b is None:
+        return 0.0
+    shared = (min(a[1], b[1]) - max(a[0], b[0])).total_seconds()
+    return max(0.0, shared) / max(1.0, (a[1] - a[0]).total_seconds())
+
+
+def find_partner(base: dict, listed: list[dict]) -> tuple[dict | None, str]:
+    """The one virtual ride recorded alongside the Garmin one, or None and why not.
+
+    A partner is a ride from a device that is not Garmin's, with a GPS track (the virtual world's),
+    covering at least MIN_OVERLAP of the Garmin recording. Two or more such rides: no guess.
+    """
+    problem = base_problem(base)
+    if problem:
+        return None, problem
+    found, strava = [], []
+    for item in listed:
+        if not isinstance(item, dict) or not item.get("id") or str(item["id"]) == str(base.get("id")):
+            continue
+        if item.get("type") not in RIDE_TYPES or not item.get("device_name") or garmin_device(item.get("device_name")):
+            continue
+        if "latlng" not in (item.get("stream_types") or []) or overlap(base, item) < MIN_OVERLAP:
+            continue
+        (strava if str(item.get("source") or "").upper() == "STRAVA" else found).append(item)
+    if len(found) == 1:
+        return found[0], ""
+    if len(found) > 1:
+        return None, f"{len(found)} virtual rides overlap it: which one is not certain"
+    if strava:
+        return None, "the virtual ride came in through Strava, whose streams Intervals does not hand out"
+    return None, "no virtual ride recorded alongside"
+
+
+# ---------------------------------------------------------------------------
+# Reading the two recordings
+# ---------------------------------------------------------------------------
+
+def track_from_streams(streams: list[dict], start: datetime, origin: str = "intervals") -> Track:
+    """Intervals streams (seconds from the activity's start) on absolute time."""
+    by_type = {s.get("type"): s for s in streams if isinstance(s, dict)}
+    times = (by_type.get("time") or {}).get("data") or []
+    base = start.timestamp()
+    keep = [i for i, t in enumerate(times) if isinstance(t, (int, float))]
+    track = Track([base + float(times[i]) for i in keep], {}, origin)
+    for stream_type, key, part in (("watts", "watts", "data"), ("cadence", "cadence", "data"),
+                                   ("heartrate", "heartrate", "data"), ("distance", "distance", "data"),
+                                   ("velocity_smooth", "velocity", "data"), ("altitude", "altitude", "data"),
+                                   ("latlng", "lat", "data"), ("latlng", "lng", "data2")):
+        data = (by_type.get(stream_type) or {}).get(part)
+        if isinstance(data, list) and len(data) == len(times):
+            track.series[key] = [data[i] for i in keep]
+    return track
+
+
+def _first(record: dict, *names: str) -> Any:
+    return next((record[n] for n in names if isinstance(record.get(n), (int, float))), None)
+
+
+def track_from_fit(messages: dict[str, list[dict]], origin: str = "garmin original") -> Track:
+    """The record messages of a FIT file on absolute time (positions in degrees)."""
+    records = sorted((r for r in messages.get("record", []) if isinstance(r.get("timestamp"), (int, float))),
+                     key=lambda r: r["timestamp"])
+    track = Track([float(r["timestamp"]) + FIT_EPOCH for r in records], {}, origin)
+    columns = {"watts": ("power",), "cadence": ("cadence",), "heartrate": ("heart_rate",),
+               "distance": ("distance",), "velocity": ("enhanced_speed", "speed"),
+               "altitude": ("enhanced_altitude", "altitude"),
+               "lat": ("position_lat",), "lng": ("position_long",)}
+    for key, names in columns.items():
+        values = [_first(r, *names) for r in records]
+        if key in ("lat", "lng"):
+            values = [round(v * SEMICIRCLES, 7) if v is not None else None for v in values]
+        track.series[key] = values
+    return track
+
+
+# ---------------------------------------------------------------------------
+# Lining them up
+# ---------------------------------------------------------------------------
+
+def _grid(track: Track, key: str) -> dict[int, float]:
+    return {int(round(t)): float(v) for t, v in zip(track.ts, track.series.get(key) or [])
+            if isinstance(v, (int, float)) and math.isfinite(v)}
+
+
+def _pearson(pairs: list[tuple[float, float]]) -> float | None:
+    n = len(pairs)
+    sx = sum(a for a, _ in pairs)
+    sy = sum(b for _, b in pairs)
+    sxx = sum(a * a for a, _ in pairs)
+    syy = sum(b * b for _, b in pairs)
+    sxy = sum(a * b for a, b in pairs)
+    vx, vy = n * sxx - sx * sx, n * syy - sy * sy
+    if vx <= 0 or vy <= 0:
+        return None                    # a flat signal (ERG cadence, a dropped sensor) proves nothing
+    return (n * sxy - sx * sy) / math.sqrt(vx * vy)
+
+
+def find_offset(base: Track, partner: Track, *, search: int = SEARCH_SECONDS) -> dict:
+    """Seconds to add to a Garmin timestamp to land on the same moment in the virtual ride.
+
+    `{"offset": int, "method": signal, "r": correlation, "compared": seconds}`, or `{"offset": None,
+    "tried": [...]}` when no signal gives one clear answer.
+    """
+    tried = []
+    for key in ALIGN_SIGNALS:
+        ours, theirs = _grid(base, key), _grid(partner, key)
+        if len(ours) < MIN_PAIRS or len(theirs) < MIN_PAIRS:
+            tried.append({"signal": key, "result": "not in both"})
+            continue
+        scores: dict[int, tuple[float, int]] = {}
+        for shift in range(-search, search + 1):
+            pairs = [(v, theirs[t + shift]) for t, v in ours.items() if t + shift in theirs]
+            if len(pairs) >= MIN_PAIRS:
+                r = _pearson(pairs)
+                if r is not None:
+                    scores[shift] = (r, len(pairs))
+        if not scores:
+            tried.append({"signal": key, "result": "no variation to compare"})
+            continue
+        best = max(scores, key=lambda s: scores[s][0])
+        r, compared = scores[best]
+        rivals = [s for s, (other, _) in scores.items()
+                  if abs(s - best) > PEAK_WIDTH and 1 - other < PEAK_RATIO * (1 - r)]
+        if r >= MIN_R[key] and not rivals:
+            return {"offset": best, "method": key, "r": round(r, 3), "compared": compared}
+        tried.append({"signal": key, "result": f"best {best:+d} s, r {r:.2f}"
+                      + (f", {len(rivals)} other offsets as good" if rivals else "")})
+    return {"offset": None, "tried": tried}
+
+
+def _filled(values: list) -> list:
+    """Gaps carried over from the value before (the first one back to the start)."""
+    first = next((v for v in values if isinstance(v, (int, float))), None)
+    out, last = [], first
+    for v in values:
+        if isinstance(v, (int, float)):
+            last = v
+        out.append(last)
+    return out
+
+
+def build_streams(base_time: list, base_start: float, partner: Track, offset: int, *,
+                  trainer_power: bool = False) -> tuple[list[dict], list[dict], dict]:
+    """The virtual ride's streams on the Garmin activity's time axis.
+
+    Distance starts at 0 with the Garmin recording; before the virtual ride and after it, position,
+    elevation and distance hold, speed is 0. Returns (built-in streams, custom streams, stats).
+    """
+    ts = partner.ts
+    s = partner.series
+    if not ts or not partner.has("lat") or not partner.has("lng") or not partner.has("distance"):
+        return [], [], {"points": len(base_time), "covered": 0, "coverage": 0.0}
+    dist, alt = _filled(s.get("distance") or []), _filled(s.get("altitude") or [])
+    lat, lng = _filled(s.get("lat") or []), _filled(s.get("lng") or [])
+    speed, watts = s.get("velocity") or [], s.get("watts") or []
+    out = {"distance": [], "velocity_smooth": [], "altitude": [], "lat": [], "lng": [], TRAINER_POWER: []}
+    covered, dist0, last_dist = 0, None, 0.0
+    for t in base_time:
+        if not isinstance(t, (int, float)):
+            for key in out:
+                out[key].append(None)
+            continue
+        moment = base_start + float(t) + offset
+        i = bisect.bisect_right(ts, moment) - 1
+        near = i >= 0 and moment - ts[i] <= GAP_SECONDS
+        covered += near
+        j = min(max(i, 0), len(ts) - 1)
+        if dist0 is None:
+            dist0 = dist[j] if i >= 0 else (dist[0] if dist else 0.0)
+        d = max(last_dist, round(max(0.0, (dist[j] if i >= 0 else dist0) - dist0), 1))
+        last_dist = d
+        out["distance"].append(d)
+        v = speed[i] if near and i < len(speed) and isinstance(speed[i], (int, float)) else 0.0
+        out["velocity_smooth"].append(v)
+        out["altitude"].append(alt[j] if alt else None)
+        out["lat"].append(lat[j])
+        out["lng"].append(lng[j])
+        w = watts[i] if near and i < len(watts) and isinstance(watts[i], (int, float)) else None
+        out[TRAINER_POWER].append(w)
+    builtin = [{"type": "distance", "data": out["distance"]},
+               {"type": "velocity_smooth", "data": out["velocity_smooth"]}]
+    if alt:
+        builtin.append({"type": "altitude", "data": out["altitude"]})
+    builtin.append({"type": "latlng", "data": out["lat"], "data2": out["lng"]})
+    custom = ([{"type": TRAINER_POWER, "custom": True, "data": out[TRAINER_POWER]}]
+              if trainer_power and any(v is not None for v in out[TRAINER_POWER]) else [])
+    points = sum(1 for t in base_time if isinstance(t, (int, float)))
+    return builtin, custom, {"points": points, "covered": covered,
+                             "coverage": round(covered / points, 3) if points else 0.0}
+
+
+# ---------------------------------------------------------------------------
+# The bridge's own bookkeeping
+# ---------------------------------------------------------------------------
+
+def _checked(intervals_id: str) -> str:
+    if not _ID.fullmatch(str(intervals_id)):
+        raise ValueError("Intervals activity id expected")
+    return str(intervals_id)
+
+
+def archive_path(store: Any, partner_id: str):
+    """The virtual ride kept on disk: a reprocess can be answered even after it was deleted."""
+    return store.base / "vmerge" / f"{_checked(partner_id)}.json.gz"
+
+
+def save_track(store: Any, partner_id: str, track: Track, about: dict) -> None:
+    data = json.dumps({"partner": partner_id, **about, "track": track.to_json()}, separators=(",", ":"))
+    store.atomic_save(archive_path(store, partner_id), gzip.compress(data.encode("utf-8")))
+
+
+def load_track(store: Any, partner_id: str) -> Track | None:
+    path = archive_path(store, partner_id)
+    if not path.is_file():
+        return None
+    try:
+        return Track.from_json(json.loads(gzip.decompress(path.read_bytes()))["track"])
+    except (OSError, ValueError, KeyError, TypeError):
+        log.warning("Virtual merge: the copy of %s on disk is unreadable", partner_id)
+        return None
+
+
+def merge_state(store: Any, base_id: str) -> dict | None:
+    raw = store.get_meta(STATE_KEY + _checked(base_id))
+    try:
+        state = json.loads(raw) if raw else None
+    except ValueError:
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _save_state(store: Any, base_id: str, state: dict) -> None:
+    store.set_meta(STATE_KEY + _checked(base_id), json.dumps(state, sort_keys=True))
+
+
+def merged_into(store: Any, partner_id: str) -> str | None:
+    """The Garmin activity a virtual ride went into, when the bridge merged it."""
+    return store.get_meta(PARTNER_KEY + _checked(partner_id)) or None
+
+
+def forget(store: Any, base_id: str) -> dict | None:
+    """After "Reprocess file" by choice: the bridge leaves this activity alone from now on (a merge
+    by hand with an explicit partner still works). Returns what was merged."""
+    state = merge_state(store, base_id)
+    _save_state(store, base_id, {"forgotten": True, "at": time.time(),
+                                 "partner": (state or {}).get("partner")})
+    return state
+
+
+# ---------------------------------------------------------------------------
+# One Garmin activity, end to end
+# ---------------------------------------------------------------------------
+
+def _partner_track(partner: dict, intervals: Any, store: Any) -> Track:
+    """The virtual ride: from its Garmin original when it came through Garmin and the bridge keeps
+    that file, otherwise from Intervals' streams."""
+    from .enrich import garmin_id_from
+    pid = str(partner["id"])
+    gid = store.garmin_id_for(pid) or garmin_id_from(partner.get("external_id"))
+    if gid and gid.isdecimal() and store.fit_path(gid).is_file():
+        try:
+            track = track_from_fit(decode_fit(store.fit_path(gid).read_bytes())[0])
+        except ValueError as exc:                  # a damaged file on disk: Intervals' copy instead
+            log.warning("Virtual merge: the original of %s is unreadable (%s); reading Intervals' streams",
+                        pid, exc)
+        else:
+            if track.has("lat"):
+                return track
+    start = parse_utc(partner.get("start_date"))
+    if start is None:
+        raise ValueError(f"virtual ride {pid} has no start")
+    return track_from_streams(intervals.streams(pid, PARTNER_STREAMS), start)
+
+
+def _base_axis(base: dict, intervals: Any, base_id: str) -> tuple[list, float, Track]:
+    start = parse_utc(base.get("start_date"))
+    if start is None:
+        raise ValueError(f"activity {base_id} has no start")
+    streams = intervals.streams(base_id, BASE_STREAMS)
+    times = next((s.get("data") for s in streams if isinstance(s, dict) and s.get("type") == "time"), None) or []
+    return times, start.timestamp(), track_from_streams(streams, start, "intervals")
+
+
+def ensure_trainer_power(intervals: Any) -> bool:
+    """The private custom stream TrainerPower; True when it was created now."""
+    from .charts import BRIDGE_MARK, assign_indexes
+    have = any(it.get("type") == "ACTIVITY_STREAM" and (it.get("content") or {}).get("code") == TRAINER_POWER
+               for it in intervals.custom_items() if isinstance(it, dict))
+    if have:
+        return False
+    intervals.create_custom_item({"type": "ACTIVITY_STREAM", "visibility": "PRIVATE", "name": "Trainer power",
+                                  "description": BRIDGE_MARK,
+                                  "content": {"code": TRAINER_POWER, "name": "Trainer power"}})
+    assign_indexes(intervals)          # else the chart picker does not list it
+    return True
+
+
+def _write(base_id: str, builtin: list[dict], custom: list[dict], intervals: Any) -> dict:
+    result = {"streams": intervals.put_streams(base_id, builtin)}
+    if custom:
+        # a PUT is all or nothing: the custom stream on its own, so a problem there keeps the route
+        try:
+            created = ensure_trainer_power(intervals)
+            result["trainer_power"] = intervals.put_streams(base_id, custom)
+            if created:
+                result["trainer_power_field"] = "created"
+        except Exception as exc:
+            log.warning("Virtual merge into %s: TrainerPower not written (%s)", base_id, type(exc).__name__)
+            result["trainer_power"] = f"failed: {type(exc).__name__}"
+    return result
+
+
+def _exists(intervals: Any, activity_id: str) -> bool:
+    """False only when Intervals says the activity is gone (a swap's upload replaced it, say)."""
+    try:
+        intervals.activity(activity_id)
+    except Exception as exc:
+        return _status(exc) != 404
+    return True
+
+
+def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, listed: list[dict] | None = None,
+                   partner_id: str | None = None, offset: int | None = None, trainer_power: bool = False,
+                   delete_partner: bool = False, recheck: bool = False) -> dict:
+    """Merge the virtual ride recorded alongside into this Garmin activity (dry run unless `apply`).
+
+    Outcomes:
+      not_suitable    the activity cannot take a route (outdoor, not a ride, not a Garmin device)
+      no_partner      no single readable virtual ride alongside (`reason` says which)
+      unaligned       no signal lines the two recordings up clearly (`tried`)
+      short_overlap   after the alignment the virtual ride covers too little of it
+      forgotten       merged once and undone by choice (`forget`); an explicit `partner_id` merges again
+      already_merged  its route is on the activity
+      planned         dry run: what would be written
+      merged          written
+      reapplied       written again after Intervals rebuilt the streams ("Reprocess file")
+    `partner_id` names the virtual ride (no search), `offset` the clock difference (no alignment).
+    """
+    base_id = _checked(base_id)
+    base = intervals.activity(base_id)
+    base["id"] = base_id
+    plan: dict = {"intervals_id": base_id, "apply": apply}
+    state = merge_state(store, base_id)
+    if state and state.get("forgotten") and partner_id is None:
+        return {**plan, "outcome": "forgotten", "partner": state.get("partner")}
+    if state and state.get("partner") and not state.get("forgotten") and partner_id in (None, state["partner"]):
+        if "latlng" in (base.get("stream_types") or []) and not recheck:
+            return {**plan, "outcome": "already_merged", "partner": state["partner"]}
+        return _reapply(base_id, base, state, intervals, store, apply=apply, trainer_power=trainer_power)
+
+    if partner_id is not None:
+        partner_id = _checked(partner_id)
+        problem = base_problem(base)
+        partner = intervals.activity(partner_id)
+        partner["id"] = partner_id
+        if problem is None and "latlng" not in (partner.get("stream_types") or []):
+            problem = f"{partner_id} has no GPS track to give"
+        elif problem is None and str(partner.get("source") or "").upper() == "STRAVA":
+            problem = f"{partner_id} came in through Strava, whose streams Intervals does not hand out"
+        elif problem is None and overlap(base, partner) <= 0:
+            problem = f"{partner_id} was not recorded at the same time"
+        if problem:
+            return {**plan, "outcome": "not_suitable" if base_problem(base) else "no_partner", "reason": problem}
+    else:
+        problem = base_problem(base)
+        if problem:
+            return {**plan, "outcome": "not_suitable", "reason": problem}
+        if listed is None:
+            day = parse_utc(base.get("start_date")).date()
+            listed = intervals.activities(day - timedelta(days=1), day + timedelta(days=1), fields=LIST_FIELDS)
+        partner, reason = find_partner(base, listed)
+        if partner is None:
+            return {**plan, "outcome": "no_partner", "reason": reason}
+        partner_id = _checked(str(partner["id"]))
+    owner = merged_into(store, partner_id)
+    if owner and owner != base_id and _exists(intervals, owner):
+        return {**plan, "outcome": "no_partner", "reason": f"{partner_id} went into {owner} already"}
+
+    track = _partner_track(partner, intervals, store)
+    base_time, base_start, base_track = _base_axis(base, intervals, base_id)
+    plan.update(partner=partner_id, partner_device=partner.get("device_name"), read_from=track.origin)
+    if offset is None:
+        found = find_offset(base_track, track)
+        if found["offset"] is None:
+            return {**plan, "outcome": "unaligned", "tried": found["tried"]}
+        plan.update(offset=found["offset"], method=found["method"], r=found["r"])
+    else:
+        plan.update(offset=int(offset), method="given", r=None)
+    builtin, custom, stats = build_streams(base_time, base_start, track, plan["offset"], trainer_power=trainer_power)
+    plan["coverage"] = stats["coverage"]
+    if not builtin:
+        return {**plan, "outcome": "no_partner", "reason": f"{partner_id} lacks position or distance"}
+    if stats["coverage"] < MIN_COVERAGE:
+        return {**plan, "outcome": "short_overlap"}
+    plan["streams"] = [s["type"] for s in builtin + custom]
+    if not apply:
+        plan["outcome"] = "planned"
+        if delete_partner:
+            plan["delete"] = "planned"
+        return plan
+    save_track(store, partner_id, track, {"device": partner.get("device_name"), "base": base_id})
+    plan["result"] = _write(base_id, builtin, custom, intervals)
+    _save_state(store, base_id, {"partner": partner_id, "device": partner.get("device_name"),
+                                 "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
+                                 "coverage": stats["coverage"], "streams": plan["streams"], "at": time.time()})
+    store.set_meta(PARTNER_KEY + partner_id, base_id)
+    log.info("Virtual merge: %s (%s) into %s, offset %+d s by %s, %.0f %% covered: %s", partner_id,
+             partner.get("device_name"), base_id, plan["offset"], plan["method"], stats["coverage"] * 100,
+             plan["streams"])
+    if delete_partner:
+        plan["delete"] = delete_partner_activity(base_id, partner, intervals, store)
+    plan["outcome"] = "merged"
+    return plan
+
+
+def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, *, apply: bool,
+             trainer_power: bool) -> dict:
+    """Intervals rebuilt the streams from the file: the merge again, from the copy on disk."""
+    partner_id = state["partner"]
+    plan = {"intervals_id": base_id, "apply": apply, "partner": partner_id, "offset": state.get("offset")}
+    track = load_track(store, partner_id)
+    if track is None:
+        try:
+            partner = intervals.activity(partner_id)
+            partner["id"] = partner_id
+            track = _partner_track(partner, intervals, store)
+        except Exception as exc:
+            return {**plan, "outcome": "no_partner",
+                    "reason": f"no copy of {partner_id} on disk and Intervals cannot give it ({type(exc).__name__})"}
+    base_time, base_start, _ = _base_axis(base, intervals, base_id)
+    with_power = trainer_power and TRAINER_POWER in (state.get("streams") or [])
+    builtin, custom, stats = build_streams(base_time, base_start, track, int(state.get("offset") or 0),
+                                           trainer_power=with_power)
+    plan["coverage"] = stats["coverage"]
+    if not builtin or stats["coverage"] < MIN_COVERAGE:
+        return {**plan, "outcome": "short_overlap"}
+    plan["streams"] = [s["type"] for s in builtin + custom]
+    if not apply:
+        return {**plan, "outcome": "planned"}
+    plan["result"] = _write(base_id, builtin, custom, intervals)
+    _save_state(store, base_id, {**state, "reapplied": time.time()})
+    log.info("Virtual merge: %s written into %s again (its streams were rebuilt)", partner_id, base_id)
+    return {**plan, "outcome": "reapplied"}
+
+
+# ---------------------------------------------------------------------------
+# Deleting the virtual ride (opt-in)
+# ---------------------------------------------------------------------------
+
+def _status(exc: BaseException) -> int | None:
+    return getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def delete_partner_activity(base_id: str, partner: dict, intervals: Any, store: Any) -> str:
+    """Delete the virtual ride once its route is on the Garmin activity – only then, only without
+    comments, and with a planned workout it was paired with moved to the Garmin activity first.
+    Returns `deleted`, `kept: <reason>`, or `delete_pending` / `delete_failed` (both tried again by
+    `retry_deletes`)."""
+    partner_id = str(partner["id"])
+    state = merge_state(store, base_id) or {}
+    if state.get("forgotten") or state.get("partner") != partner_id:
+        return "kept: it is not merged into the Garmin activity (any more)"
+    if load_track(store, partner_id) is None:
+        return "kept: no copy of it on disk"
+    base = intervals.activity(base_id)
+    if "latlng" not in (base.get("stream_types") or []):
+        store.set_meta(DELETE_KEY + partner_id, base_id)        # Intervals may list it a moment later
+        return "delete_pending"
+    try:
+        comments = intervals.activity_messages(partner_id)
+    except Exception:
+        comments = [None]                          # unreadable counts as comments: keep it
+    if comments:
+        return "kept: it has comments"
+    event = partner.get("paired_event_id")
+    if event and not base.get("paired_event_id"):
+        try:
+            intervals.update_activity(base_id, {"paired_event_id": event})
+        except Exception as exc:
+            log.warning("Virtual merge: workout %s not paired with %s (%s); %s kept", event, base_id,
+                        type(exc).__name__, partner_id)
+            return "kept: its planned workout could not be paired with the Garmin activity"
+    return _delete(partner_id, base_id, intervals, store)
+
+
+def _delete(partner_id: str, base_id: str, intervals: Any, store: Any) -> str:
+    try:
+        intervals.delete_activity(partner_id)
+    except Exception as exc:
+        if _status(exc) != 404:                    # 404: gone already
+            log.warning("Virtual merge: %s not deleted (%s); tried again next run", partner_id, type(exc).__name__)
+            store.set_meta(DELETE_KEY + partner_id, base_id)
+            return "delete_failed"
+    if store.get_meta(DELETE_KEY + partner_id):
+        store.set_meta(DELETE_KEY + partner_id, "")
+    state = merge_state(store, base_id) or {}
+    _save_state(store, base_id, {**state, "partner_deleted": time.time()})
+    log.info("Virtual merge: %s deleted, its route is on %s", partner_id, base_id)
+    return "deleted"
+
+
+def retry_deletes(intervals: Any, store: Any) -> int:
+    """Deletes that failed: again, with the same checks."""
+    done = 0
+    for key, base_id in store.meta_items(DELETE_KEY + "*"):
+        partner_id = key[len(DELETE_KEY):]
+        if not base_id:
+            continue
+        try:
+            partner = intervals.activity(partner_id)
+        except Exception as exc:
+            if _status(exc) == 404:
+                store.set_meta(key, "")            # gone meanwhile
+            continue
+        partner["id"] = partner_id
+        try:
+            outcome = delete_partner_activity(base_id, partner, intervals, store)
+        except Exception as exc:
+            log.warning("Virtual merge: delete of %s not retried (%s)", partner_id, type(exc).__name__)
+            continue
+        if outcome.startswith("kept"):
+            log.warning("Virtual merge: %s stays – %s", partner_id, outcome[len("kept: "):])
+            store.set_meta(key, "")
+        done += outcome == "deleted"
+    return done

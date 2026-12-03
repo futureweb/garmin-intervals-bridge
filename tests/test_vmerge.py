@@ -1,0 +1,440 @@
+"""Virtual-ride merge: the route of the virtual ride into the Garmin recording – unambiguous or not at all."""
+import math
+import random
+from datetime import datetime, timezone
+
+import pytest
+import requests
+from garmin_fit_sdk import Encoder, Profile
+
+from garmin_intervals_bridge import vmerge
+from garmin_intervals_bridge.fit import FIT_EPOCH
+from garmin_intervals_bridge.store import Store
+from garmin_intervals_bridge.vmerge import (
+    TRAINER_POWER,
+    Track,
+    build_streams,
+    find_offset,
+    find_partner,
+    forget,
+    merge_activity,
+    merge_state,
+    retry_deletes,
+)
+
+MESG = Profile["mesg_num"]
+R0 = 1_780_000_000            # the virtual ride's start, real time
+WARMUP = 100                  # the Garmin recording starts this much later
+
+
+def iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def http_error(status):
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(str(status), response=response)
+
+
+def truth(n=3000, seed=1):
+    """What happened on the trainer, second by second: wandering like a real ride, never periodic."""
+    rng = random.Random(seed)
+
+    def walk(mean, keep, step, low, high):
+        x, out = mean, []
+        for _ in range(n):
+            x = mean + keep * (x - mean) + rng.gauss(0, step)
+            out.append(min(high, max(low, x)))
+        return out
+    return walk(200, 0.9, 40, 0, 600), walk(85, 0.95, 3, 40, 120), walk(140, 0.995, 1, 90, 190), \
+        walk(9, 0.99, 0.2, 3, 15)
+
+
+class Ride:
+    """A Garmin recording (clock `clock` seconds behind) and a virtual ride of the same session."""
+
+    def __init__(self, clock=0, base_seconds=2400, partner_seconds=2600, partner_watts=True, seed=1):
+        power, cadence, hr, speed = truth(seed=seed)
+        rng = random.Random(seed + 1)
+        self.clock = clock
+        b0 = R0 + WARMUP - clock                     # what the Garmin clock says
+        self.base = {"id": "i100", "type": "VirtualRide", "device_name": "Garmin Edge 1040",
+                     "source": "GARMIN_CONNECT", "external_id": "555", "start_date": iso(b0),
+                     "elapsed_time": base_seconds, "moving_time": base_seconds,
+                     "stream_types": ["time", "watts", "cadence", "heartrate", "distance", "velocity_smooth"]}
+        self.base_streams = [{"type": "time", "data": list(range(base_seconds))},
+                             {"type": "watts", "data": [round(power[WARMUP + i]) for i in range(base_seconds)]},
+                             {"type": "cadence", "data": [round(cadence[WARMUP + i]) for i in range(base_seconds)]},
+                             {"type": "heartrate", "data": [round(hr[WARMUP + i]) for i in range(base_seconds)]}]
+        dist, d = [], 0.0
+        for i in range(partner_seconds):
+            d += speed[i]
+            dist.append(round(d, 1))
+        self.partner = {"id": "i200", "type": "VirtualRide", "device_name": "ZWIFT", "source": "GARMIN_CONNECT",
+                        "external_id": "x_zwift-activity-1.fit", "start_date": iso(R0),
+                        "elapsed_time": partner_seconds, "moving_time": partner_seconds,
+                        "stream_types": ["time", "watts", "cadence", "heartrate", "distance", "velocity_smooth",
+                                         "altitude", "latlng"]}
+        self.partner_streams = [
+            {"type": "time", "data": list(range(partner_seconds))},
+            {"type": "cadence", "data": [round(cadence[i] + rng.uniform(-2, 2)) for i in range(partner_seconds)]},
+            {"type": "heartrate", "data": [round(hr[i]) for i in range(partner_seconds)]},
+            {"type": "distance", "data": dist},
+            {"type": "velocity_smooth", "data": [round(speed[i], 3) for i in range(partner_seconds)]},
+            {"type": "altitude", "data": [round(10 + 5 * math.sin(i / 200), 1) for i in range(partner_seconds)]},
+            {"type": "latlng", "data": [-11.64 + i * 1e-5 for i in range(partner_seconds)],
+             "data2": [166.95 + i * 1e-5 for i in range(partner_seconds)]}]
+        if partner_watts:
+            self.partner_streams.append({"type": "watts", "data": [round(power[i] * 1.03 + rng.uniform(-6, 6))
+                                                                   for i in range(partner_seconds)]})
+
+
+class Intervals:
+    def __init__(self, ride):
+        self.objs, self.stream_data = {}, {}
+        self.add("i100", ride.base, ride.base_streams)
+        self.add("i200", ride.partner, ride.partner_streams)
+        self.puts, self.updates, self.deleted, self.items, self.created_items = [], [], [], [], []
+        self.comments, self.delete_error, self.custom_put_error, self.reorders = {}, None, None, []
+        self.hide_route = False                    # Intervals not yet listing the written route
+
+    def add(self, iid, obj, streams):
+        self.objs[iid] = {**obj, "id": iid, "stream_types": list(obj["stream_types"])}
+        self.stream_data[iid] = streams
+
+    def activities(self, start, end, fields=None, limit=None):
+        return [dict(o) for k, o in self.objs.items() if k not in self.deleted]
+
+    def activity(self, iid):
+        if iid in self.deleted or iid not in self.objs:
+            raise http_error(404)
+        obj = dict(self.objs[iid])
+        if self.hide_route:
+            obj["stream_types"] = [t for t in obj["stream_types"] if t != "latlng"]
+        return obj
+
+    def streams(self, iid, types=None):
+        return [dict(s) for s in self.stream_data[iid] if types is None or s["type"] in types]
+
+    def put_streams(self, iid, body):
+        if any(b.get("custom") for b in body) and self.custom_put_error:
+            raise self.custom_put_error
+        self.puts.append((iid, body))
+        types = self.objs[iid]["stream_types"]
+        types.extend(b["type"] for b in body if b["type"] not in types)
+        return {"updated": [b["type"] for b in body], "deleted": []}
+
+    def reprocess(self, iid):
+        """Intervals' "Reprocess file": the streams from the file again, the bridge's gone."""
+        self.objs[iid]["stream_types"] = [t for t in self.objs[iid]["stream_types"]
+                                          if t not in ("latlng", "altitude", TRAINER_POWER)]
+
+    def custom_items(self):
+        return list(self.items)
+
+    def create_custom_item(self, item):
+        item = {**item, "id": 900 + len(self.items)}
+        self.items.append(item)
+        self.created_items.append(item)
+        return item
+
+    def reorder_custom_items(self, items):
+        self.reorders.append(items)
+
+    def activity_messages(self, iid):
+        value = self.comments.get(iid, [])
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    def update_activity(self, iid, fields):
+        self.updates.append((iid, fields))
+        self.objs[iid].update(fields)
+        return {"id": iid}
+
+    def delete_activity(self, iid):
+        if self.delete_error:
+            raise self.delete_error
+        self.deleted.append(iid)
+
+
+def setup(tmp_path, **ride):
+    r = Ride(**ride)
+    return r, Intervals(r), Store(tmp_path)
+
+
+def written(i, iid="i100"):
+    """The last PUT of built-in streams into `iid`, by type."""
+    body = [b for k, b in i.puts if k == iid and not any(s.get("custom") for s in b)][-1]
+    return {s["type"]: s for s in body}
+
+
+# --- lining up ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("clock", [0, 4, -7, 95])
+def test_the_offset_is_found_on_power_whatever_the_head_units_clock_says(clock):
+    r = Ride(clock=clock)
+    base = vmerge.track_from_streams(r.base_streams, datetime.fromisoformat(r.base["start_date"].replace("Z", "+00:00")))
+    partner = vmerge.track_from_streams(r.partner_streams, datetime.fromtimestamp(R0, timezone.utc))
+    found = find_offset(base, partner)
+    assert found["offset"] == clock and found["method"] == "watts" and found["r"] > 0.9
+
+
+def test_without_power_in_the_virtual_ride_cadence_lines_them_up():
+    r = Ride(clock=4, partner_watts=False)          # MyWhoosh's direct upload lately
+    base = vmerge.track_from_streams(r.base_streams, datetime.fromisoformat(r.base["start_date"].replace("Z", "+00:00")))
+    partner = vmerge.track_from_streams(r.partner_streams, datetime.fromtimestamp(R0, timezone.utc))
+    found = find_offset(base, partner)
+    assert found["offset"] == 4 and found["method"] == "cadence"
+
+
+@pytest.mark.parametrize("seed", [7, 8, 9, 10, 11])
+def test_signals_that_do_not_match_give_no_offset(seed):
+    r, other = Ride(), Ride(seed=seed)
+    base = vmerge.track_from_streams(r.base_streams, datetime.fromtimestamp(R0, timezone.utc))
+    partner = vmerge.track_from_streams(other.partner_streams, datetime.fromtimestamp(R0, timezone.utc))
+    assert find_offset(base, partner)["offset"] is None
+    for s in partner.series, base.series:              # heart rate alone: smooth, but not alike enough
+        s.pop("watts", None)
+        s.pop("cadence", None)
+    assert find_offset(base, partner)["offset"] is None
+
+
+def test_heart_rate_alone_lines_up_the_same_ride():
+    r = Ride(clock=-7)
+    base = vmerge.track_from_streams([s for s in r.base_streams if s["type"] in ("time", "heartrate")],
+                                     datetime.fromisoformat(r.base["start_date"].replace("Z", "+00:00")))
+    partner = vmerge.track_from_streams(r.partner_streams, datetime.fromtimestamp(R0, timezone.utc))
+    found = find_offset(base, partner)
+    assert found["offset"] == -7 and found["method"] == "heartrate"
+
+
+def test_a_flat_signal_proves_nothing():
+    flat = Track([R0 + i for i in range(600)], {"watts": [200] * 600, "cadence": [90] * 600}, "x")
+    assert find_offset(flat, flat)["offset"] is None
+
+
+# --- which two ------------------------------------------------------------------------------
+
+def test_the_partner_is_the_one_non_garmin_ride_with_a_route_alongside():
+    r = Ride()
+    assert find_partner(r.base, [r.base, r.partner]) == (r.partner, "")
+    outdoor = {**r.base, "stream_types": r.base["stream_types"] + ["latlng"]}
+    assert "GPS track" in find_partner(outdoor, [r.partner])[1]
+    watch = {**r.partner, "id": "i300", "device_name": "GARMIN FENIX6X"}
+    assert find_partner(r.base, [watch])[0] is None                 # another Garmin recording: not a partner
+    second = {**r.partner, "id": "i301"}
+    partner, reason = find_partner(r.base, [r.partner, second])
+    assert partner is None and "2 virtual rides" in reason
+    strava = {**r.partner, "source": "STRAVA"}
+    assert "Strava" in find_partner(r.base, [strava])[1]
+    short = {**r.partner, "start_date": iso(R0 + WARMUP + 1000)}      # covers less than 80 %
+    assert find_partner(r.base, [short])[0] is None
+    run = {**r.base, "type": "Run"}
+    assert "not a ride" in find_partner(run, [r.partner])[1]
+
+
+# --- merging --------------------------------------------------------------------------------
+
+def test_a_dry_run_plans_and_writes_nothing(tmp_path):
+    r, i, st = setup(tmp_path, clock=4)
+    plan = merge_activity("i100", i, st, apply=False)
+    assert plan["outcome"] == "planned" and plan["partner"] == "i200" and plan["offset"] == 4
+    assert plan["streams"] == ["distance", "velocity_smooth", "altitude", "latlng"]
+    assert i.puts == [] and merge_state(st, "i100") is None
+    st.close()
+
+
+def test_the_route_goes_in_distance_from_zero_and_garmins_own_streams_stay(tmp_path):
+    r, i, st = setup(tmp_path, clock=4)
+    plan = merge_activity("i100", i, st, apply=True)
+    assert plan["outcome"] == "merged" and plan["coverage"] == 1.0
+    w = written(i)
+    assert set(w) == {"distance", "velocity_smooth", "altitude", "latlng"}     # no power, heart rate, cadence
+    dist = w["distance"]["data"]
+    assert dist[0] == 0 and all(b >= a for a, b in zip(dist, dist[1:]))
+    zwift = r.partner_streams[3]["data"]
+    assert dist[-1] == pytest.approx(zwift[WARMUP + 2399] - zwift[WARMUP], abs=1)
+    lat = w["latlng"]["data"]
+    assert lat[0] == pytest.approx(r.partner_streams[6]["data"][WARMUP])
+    assert len(lat) == len(w["latlng"]["data2"]) == 2400
+    assert merge_state(st, "i100")["partner"] == "i200" and vmerge.merged_into(st, "i200") == "i100"
+    assert vmerge.load_track(st, "i200") is not None                         # kept for a reprocess
+    st.close()
+
+
+def test_a_merged_activity_is_left_alone_and_a_partner_goes_into_one_activity_only(tmp_path):
+    r, i, st = setup(tmp_path)
+    merge_activity("i100", i, st, apply=True)
+    assert merge_activity("i100", i, st, apply=True)["outcome"] == "already_merged"
+    assert len(i.puts) == 1
+    i.add("i101", Ride().base, r.base_streams)
+    out = merge_activity("i101", i, st, apply=True)
+    assert out["outcome"] == "no_partner" and "went into i100" in out["reason"]
+    st.close()
+
+
+def test_after_reprocess_the_route_goes_in_again_from_disk_even_with_the_virtual_ride_gone(tmp_path):
+    r, i, st = setup(tmp_path, clock=-7)
+    merge_activity("i100", i, st, apply=True)
+    first = written(i)
+    i.reprocess("i100")
+    i.deleted.append("i200")
+    out = merge_activity("i100", i, st, apply=True)
+    assert out["outcome"] == "reapplied" and len(i.puts) == 2
+    assert written(i)["distance"]["data"] == first["distance"]["data"]
+    st.close()
+
+
+def test_forgotten_merges_stay_undone_unless_the_partner_is_named(tmp_path):
+    r, i, st = setup(tmp_path)
+    merge_activity("i100", i, st, apply=True)
+    forget(st, "i100")
+    i.reprocess("i100")
+    assert merge_activity("i100", i, st, apply=True)["outcome"] == "forgotten"
+    assert merge_activity("i100", i, st, apply=True, partner_id="i200")["outcome"] == "merged"
+    st.close()
+
+
+def test_a_given_offset_and_partner_need_no_search(tmp_path):
+    r, i, st = setup(tmp_path, clock=4, partner_watts=False)
+    i.objs["i200"]["start_date"] = iso(R0 + WARMUP + 2000)               # overlaps a little only
+    out = merge_activity("i100", i, st, apply=False, partner_id="i200", offset=4)
+    assert out["method"] == "given" and out["outcome"] == "short_overlap"
+    out = merge_activity("i100", i, st, apply=False, partner_id="i100")
+    assert out["outcome"] == "no_partner" and "no GPS track" in out["reason"]
+    st.close()
+
+
+def test_unaligned_recordings_are_not_merged(tmp_path):
+    r, i, st = setup(tmp_path)
+    other = Ride(seed=9)
+    i.stream_data["i200"] = other.partner_streams                       # another ride's signals
+    out = merge_activity("i100", i, st, apply=True)
+    assert out["outcome"] == "unaligned" and i.puts == []
+    st.close()
+
+
+def test_the_virtual_ride_is_read_from_its_garmin_original_when_the_bridge_keeps_it(tmp_path):
+    r, i, st = setup(tmp_path, clock=4)
+    enc = Encoder()
+    enc.write_mesg({"mesg_num": MESG["FILE_ID"], "type": "activity", "manufacturer": "zwift", "product": 0,
+                    "time_created": R0 - FIT_EPOCH})
+    streams = {s["type"]: s for s in r.partner_streams}
+    for k in range(2600):
+        enc.write_mesg({"mesg_num": MESG["RECORD"], "timestamp": R0 - FIT_EPOCH + k,
+                        "position_lat": round(streams["latlng"]["data"][k] / vmerge.SEMICIRCLES),
+                        "position_long": round(streams["latlng"]["data2"][k] / vmerge.SEMICIRCLES),
+                        "distance": streams["distance"]["data"][k], "speed": streams["velocity_smooth"]["data"][k],
+                        "altitude": streams["altitude"]["data"][k], "power": streams["watts"]["data"][k],
+                        "cadence": streams["cadence"]["data"][k], "heart_rate": streams["heartrate"]["data"][k]})
+    st.atomic_save(st.fit_path("777"), enc.close())
+    st.record_enrichment("777", "i200", "sha", [], [])
+    i.stream_data["i200"] = []                                           # Intervals would give nothing
+    plan = merge_activity("i100", i, st, apply=False)
+    assert plan["outcome"] == "planned" and plan["read_from"] == "garmin original" and plan["offset"] == 4
+    assert st.garmin_id_for("i200") == "777"
+    st.close()
+
+
+def test_a_damaged_original_falls_back_to_intervals_streams(tmp_path):
+    r, i, st = setup(tmp_path)
+    st.atomic_save(st.fit_path("777"), b"not a fit file at all")
+    st.record_enrichment("777", "i200", "sha", [], [])
+    plan = merge_activity("i100", i, st, apply=False)
+    assert plan["outcome"] == "planned" and plan["read_from"] == "intervals"
+    st.close()
+
+
+def test_a_partner_merged_into_an_activity_that_is_gone_can_go_into_its_successor(tmp_path):
+    r, i, st = setup(tmp_path)
+    merge_activity("i100", i, st, apply=True)
+    i.deleted.append("i100")                         # a swap uploaded the original as i101
+    i.add("i101", Ride().base, r.base_streams)
+    assert merge_activity("i101", i, st, apply=True)["outcome"] == "merged"
+    assert vmerge.merged_into(st, "i200") == "i101"
+    st.close()
+
+
+# --- trainer power --------------------------------------------------------------------------
+
+def test_trainer_power_gets_its_field_once_and_a_put_of_its_own(tmp_path):
+    r, i, st = setup(tmp_path)
+    out = merge_activity("i100", i, st, apply=True, trainer_power=True)
+    assert out["streams"][-1] == TRAINER_POWER and out["result"]["trainer_power_field"] == "created"
+    assert [s["type"] for s in i.puts[1][1]] == [TRAINER_POWER] and i.puts[1][1][0]["custom"] is True
+    assert i.created_items[0]["type"] == "ACTIVITY_STREAM" and i.reorders
+    i.add("i101", Ride().base, r.base_streams)
+    i.add("i201", r.partner, r.partner_streams)
+    i.deleted += ["i100", "i200"]
+    merge_activity("i101", i, st, apply=True, trainer_power=True)
+    assert len(i.created_items) == 1                                    # the field exists now
+    st.close()
+
+
+def test_a_refused_trainer_power_keeps_the_route(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.custom_put_error = http_error(422)
+    out = merge_activity("i100", i, st, apply=True, trainer_power=True)
+    assert out["outcome"] == "merged" and out["result"]["trainer_power"].startswith("failed")
+    assert "latlng" in written(i)
+    st.close()
+
+
+# --- deleting the virtual ride ----------------------------------------------------------------
+
+def test_the_virtual_ride_is_deleted_after_the_merge_and_its_workout_moves_over(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.objs["i200"]["paired_event_id"] = 55
+    out = merge_activity("i100", i, st, apply=True, delete_partner=True)
+    assert out["delete"] == "deleted" and i.deleted == ["i200"]
+    assert ("i100", {"paired_event_id": 55}) in i.updates
+    assert merge_state(st, "i100")["partner_deleted"]
+    st.close()
+
+
+@pytest.mark.parametrize("comments", [[{"content": "nice"}], http_error(500)])
+def test_a_virtual_ride_with_comments_stays(tmp_path, comments):
+    r, i, st = setup(tmp_path)
+    i.comments["i200"] = comments                    # unreadable counts as comments
+    out = merge_activity("i100", i, st, apply=True, delete_partner=True)
+    assert out["outcome"] == "merged" and out["delete"] == "kept: it has comments" and i.deleted == []
+    st.close()
+
+
+def test_a_delete_waits_for_the_route_and_a_failed_one_is_tried_again(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.hide_route = True
+    assert merge_activity("i100", i, st, apply=True, delete_partner=True)["delete"] == "delete_pending"
+    assert retry_deletes(i, st) == 0 and i.deleted == []                # still not listed: waits
+    i.hide_route, i.delete_error = False, http_error(500)
+    assert retry_deletes(i, st) == 0 and i.deleted == []                # failed: kept for the next run
+    i.delete_error = None
+    assert retry_deletes(i, st) == 1 and i.deleted == ["i200"]
+    assert retry_deletes(i, st) == 0                                    # done
+    st.close()
+
+
+def test_a_forgotten_merge_never_deletes_the_virtual_ride(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.hide_route = True
+    merge_activity("i100", i, st, apply=True, delete_partner=True)
+    forget(st, "i100")
+    i.hide_route = False
+    assert retry_deletes(i, st) == 0 and i.deleted == []
+    st.close()
+
+
+def test_build_streams_holds_the_route_before_and_after_the_virtual_ride():
+    track = Track([R0 + 10 + k for k in range(20)],
+                  {"distance": [float(k * 5) for k in range(20)], "velocity": [5.0] * 20,
+                   "altitude": [100.0 + k for k in range(20)], "lat": [1.0 + k for k in range(20)],
+                   "lng": [2.0] * 20, "watts": [200] * 20}, "x")
+    builtin, custom, stats = build_streams(list(range(40)), R0, track, 0, trainer_power=True)
+    s = {b["type"]: b["data"] for b in builtin}
+    assert s["distance"][:11] == [0.0] * 11 and s["distance"][29] == 95.0 and s["distance"][39] == 95.0
+    assert s["velocity_smooth"][5] == 0.0 and s["velocity_smooth"][15] == 5.0 and s["velocity_smooth"][39] == 0.0
+    assert s["latlng"][0] == 1.0 and s["latlng"][39] == 20.0
+    assert custom[0]["data"][5] is None and custom[0]["data"][15] == 200
+    assert stats["covered"] == 25                     # 10..29 plus 5 s of grace after the end
