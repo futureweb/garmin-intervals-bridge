@@ -23,6 +23,7 @@ options:
   mode: enrich
   write_to_intervals: false
   swap: false
+  virtual_merge: false
   imready4: false
   hrvtrend: false
   intervals_notes: true
@@ -36,6 +37,9 @@ schema:
   write_to_intervals: bool
   swap: bool
   swap_method: list(replace|upload)?
+  virtual_merge: bool
+  virtual_merge_trainer_power: bool?
+  virtual_merge_delete: bool?
   imready4: bool
   hrvtrend: bool
   intervals_notes: bool

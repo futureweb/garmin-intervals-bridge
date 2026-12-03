@@ -521,6 +521,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
                                  "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
                                  "coverage": stats["coverage"], "streams": plan["streams"], "at": time.time()})
     store.set_meta(PARTNER_KEY + partner_id, base_id)
+    if store.get_meta(SKIP_KEY + base_id):
+        store.set_meta(SKIP_KEY + base_id, "")               # merged after all (by hand): no longer skipped
     log.info("Virtual merge: %s (%s) into %s, offset %+d s by %s, %.0f %% covered: %s", partner_id,
              partner.get("device_name"), base_id, plan["offset"], plan["method"], stats["coverage"] * 100,
              plan["streams"])
@@ -652,6 +654,13 @@ def deleted_partner(store: Any, intervals_id: str) -> bool:
         return False
     base_id = merged_into(store, intervals_id)
     return bool(base_id and (merge_state(store, base_id) or {}).get("partner_deleted"))
+
+
+def virtual_rides(listed: list[dict]) -> int:
+    """Rides with a route from a device that is not Garmin's (Zwift, MyWhoosh ...): whether the
+    feature is worth asking about in the setup."""
+    return sum(1 for x in listed if isinstance(x, dict) and x.get("type") in RIDE_TYPES and x.get("device_name")
+               and not garmin_device(x.get("device_name")) and "latlng" in (x.get("stream_types") or []))
 
 
 def due(item: dict, listed: list[dict], store: Any) -> bool:

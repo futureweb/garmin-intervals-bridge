@@ -16,7 +16,7 @@ import shutil
 import sys
 import tempfile
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -364,7 +364,26 @@ def _extras(p: Prompt, saved: dict[str, str], intervals: Any, gear_config: dict 
           "intervals stay, nothing is deleted, nothing on Garmin Connect is touched.")
     out["swap"] = p.yes("Swap Garmin's copy for the original?",
                         default=saved.get("BRIDGE_SWAP", "").lower() == "true")
+    virtual = _virtual_rides(intervals)
+    if virtual:
+        p.say(f"{virtual} of your rides in the last 90 days came from Zwift, MyWhoosh or the like. When your Garmin\n"
+              "recorded the same session, the bridge can put their route - distance, speed, elevation, position -\n"
+              "into the Garmin ride; the Garmin file and all its data stay as they are.")
+        out["virtual_merge"] = p.yes("Merge virtual rides into the Garmin recording?",
+                                     default=saved.get("BRIDGE_VIRTUAL_MERGE", "").lower() == "true")
     return out
+
+
+def _virtual_rides(intervals: Any) -> int:
+    """Rides from Zwift, MyWhoosh ... in the last 90 days (0 when Intervals cannot say)."""
+    from . import vmerge
+    today = date.today()
+    try:
+        listed = intervals.activities(today - timedelta(days=90), today + timedelta(days=1),
+                                      fields=["id", "type", "device_name", "stream_types"])
+    except Exception:          # a question less in the setup, never a failed setup
+        return 0
+    return vmerge.virtual_rides(listed if isinstance(listed, list) else [])
 
 
 def send_test(channel: str, values: dict[str, str]) -> str:
@@ -551,7 +570,9 @@ def _run(p: Prompt, client: Callable[[str], Any], garmin_source: Callable[..., A
         extras = _extras(p, saved, intervals, load_gear_config(store))
         settings = save({"BRIDGE_IMREADY4_ENABLED": str(extras["imready4"]).lower(),
                          "BRIDGE_HRVTREND_ENABLED": str(extras["hrvtrend"]).lower(),
-                         "BRIDGE_SWAP": str(extras["swap"]).lower()})
+                         "BRIDGE_SWAP": str(extras["swap"]).lower(),
+                         **({"BRIDGE_VIRTUAL_MERGE": str(extras["virtual_merge"]).lower()}
+                            if "virtual_merge" in extras else {})})
 
         p.say(f"\n5/{STEPS} When the bridge needs you")
         chosen = _alerts(p, saved, notify)

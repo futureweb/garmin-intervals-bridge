@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Virtual rides into the Garmin recording** (`BRIDGE_VIRTUAL_MERGE=true`, off by default; asked for by
+  Maryka_Sennema, shaped with MedTechCD in the forum): when the Garmin device and Zwift, MyWhoosh, Rouvy …
+  recorded the same trainer session, the bridge writes the virtual ride's distance, speed, elevation and
+  position into the Garmin activity. Power, heart rate, developer fields, Performance Condition and Stamina stay
+  the Garmin recording's, and the Garmin file stays as it is – *Reprocess file* undoes it, and the next run
+  writes it again from the bridge's own copy unless you `merge-virtual <id> --forget`. The two recordings are
+  lined up on power, cadence or heart rate, not on the clocks: a head unit indoors for weeks drifts by seconds.
+  Optionally the trainer's power as the stream *Trainer power*, next to the power meter's
+  (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), and the virtual ride deleted afterwards, so Intervals does not count
+  the session's load twice (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the
+  Garmin activity first). On the web page under *Settings*; by hand and for the past: `merge-virtual`. Details:
+  [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+
 ## 0.12.23 — 2026-12-01
 
 Endurance scores above 10,000 arrive again, and so do Body Battery totals above 100 and step counts above 100,000.

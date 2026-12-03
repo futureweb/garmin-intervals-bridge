@@ -10,7 +10,8 @@ Where the bridge stands and where it goes. Ideas and reports:
 - **Activities:** Garmin's filtered copy completed from the original FIT (*enrich*), the
   original put into it (*swap*, in place since Intervals' *replace file*), or the originals
   uploaded with the official import off (*upload*); one activity again after Intervals'
-  *Reprocess file*.
+  *Reprocess file*. The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the
+  same session, the Garmin file untouched (*virtual merge*).
 - **Wellness:** the values the official integration misses, read once the watch has synced;
   the device's own wellness files and Health Snapshots; backfills of the past.
 - **More:** gear from Garmin onto the activities, ImReady4's training advice and an

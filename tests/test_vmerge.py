@@ -594,3 +594,32 @@ def test_the_three_settings_are_off_unless_set(monkeypatch):
     with pytest.raises(ValueError, match="BRIDGE_VIRTUAL_MERGE"):
         config.Settings.from_env()
     assert config.OPTIONS["virtual_merge_delete"] == "BRIDGE_VIRTUAL_MERGE_DELETE"     # Home Assistant's form
+
+
+# --- the command ------------------------------------------------------------------------------
+
+def test_the_command_plans_merges_forgets_and_does_ranges_without_garmin(tmp_path, monkeypatch, capsys):
+    import json
+
+    from garmin_intervals_bridge import cli
+    i = Intervals(Ride(clock=4))
+    monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GARMIN_TOKEN_DIR", str(tmp_path / "tokens"))
+    monkeypatch.setenv("INTERVALS_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("BRIDGE_TIMEZONE", "Europe/Vienna")
+    monkeypatch.setattr(cli, "IntervalsClient", lambda *a, **k: i)
+    monkeypatch.setattr(cli, "GarminSource", lambda *a, **k: pytest.fail("no Garmin for a merge"))
+    assert cli.main(["merge-virtual", "https://intervals.icu/activities/i100"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["outcome"] == "planned" and out["offset"] == 4 and i.puts == []
+    assert cli.main(["merge-virtual", "i100", "--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["outcome"] == "merged" and len(i.puts) == 1
+    assert cli.main(["merge-virtual", "i100", "--forget"]) == 0
+    assert json.loads(capsys.readouterr().out)["forgotten"]["partner"] == "i200"
+    i.reprocess("i100")
+    assert cli.main(["merge-virtual", "--from", "2026-05-27", "--to", "2026-05-29", "--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["result"] == {}                  # forgotten: left alone
+    assert cli.main(["merge-virtual", "i200"]) == 1                             # the virtual ride is not the base
+    assert "not recorded on a Garmin device" in json.loads(capsys.readouterr().out)["reason"]
+    assert cli.main(["merge-virtual"]) == 1 and cli.main(["merge-virtual", "i100", "--from", "2026-05-27"]) == 1
+    assert cli.main(["merge-virtual", "--from", "2026-05-27", "--forget"]) == 1

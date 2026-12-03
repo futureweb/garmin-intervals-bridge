@@ -407,6 +407,17 @@ def test_how_to_swap_is_set_on_the_settings_page(page, env):
     assert values["BRIDGE_SWAP"] == "true" and values["BRIDGE_SWAP_METHOD"] == "upload"
 
 
+
+def test_virtual_rides_are_merged_when_the_settings_page_says_so(page, env):
+    cookie = signed_in(page)
+    text = call(page, "GET", "/settings", cookie=cookie)[2]
+    assert 'name="virtual_merge"' in text and 'name="virtual_merge_trainer_power"' in text
+    call(page, "POST", "/settings", {"csrf": csrf(text), "timezone": "Europe/Vienna", "virtual_merge": "1",
+                                     "virtual_merge_delete": "1"}, cookie=cookie)
+    values = config.parse_env_file(env)
+    assert values["BRIDGE_VIRTUAL_MERGE"] == "true" and values["BRIDGE_VIRTUAL_MERGE_DELETE"] == "true"
+    assert values["BRIDGE_VIRTUAL_MERGE_TRAINER_POWER"] == "false"
+
 # ---- after an update: the page that still runs the old version says so ----
 
 def test_a_page_older_than_what_is_installed_says_so(page, monkeypatch):

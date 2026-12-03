@@ -438,6 +438,17 @@ def test_setup_creates_charts_and_trend_fields_only_after_the_last_yes(_empty_ho
     assert values["BRIDGE_HRVTREND_ENABLED"] == "true" and values["BRIDGE_SWAP"] == "true"
 
 
+
+def test_setup_asks_about_virtual_rides_only_when_there_are_some(_empty_home, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    zwift = {"id": "i9", "type": "VirtualRide", "device_name": "ZWIFT", "stream_types": ["time", "latlng"]}
+    monkeypatch.setattr(WizardIntervals, "activities", lambda self, *a, **k: [zwift], raising=False)
+    script = Script(answers=["", "", "", "n", "n", "n", "n", "y", "n", "n", "y"], secrets=["good-key"])  # merge: y
+    code, _, _ = _wizard(script, monkeypatch)
+    assert code == 0 and any("1 of your rides in the last 90 days" in line for line in script.said)
+    values = config.parse_env_file(_empty_home / "GarminBridge" / ".env")
+    assert values["BRIDGE_VIRTUAL_MERGE"] == "true" and values["BRIDGE_SWAP"] == "false"
+
 def test_setup_stopped_with_ctrl_c_keeps_what_was_answered(_empty_home, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     script = Script(answers=["", "", "", KeyboardInterrupt()], secrets=["good-key"])

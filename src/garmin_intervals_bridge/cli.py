@@ -107,6 +107,28 @@ def build_parser() -> argparse.ArgumentParser:
     enrich.add_argument("--apply", action="store_true", help="Actually PUT fields and streams")
     enrich.add_argument("--refresh-own-streams", action="store_true",
                         help="(always on now) rewrite the streams this bridge wrote before")
+    merge = sub.add_parser("merge-virtual", help="The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin "
+                                                 "recording of the same session – one activity, or every one in "
+                                                 "a date range (dry run unless --apply; BRIDGE_VIRTUAL_MERGE=true "
+                                                 "does it for every new one; works next to a running bridge)")
+    merge.add_argument("activity", nargs="?", help="The Garmin activity in Intervals: its id (i12345678) or its link")
+    merge.add_argument("--from", dest="start", metavar="DATE",
+                       help="Every Garmin ride from this day on (YYYY-MM-DD) instead of one")
+    merge.add_argument("--to", dest="end", metavar="DATE", help="... up to this day (default: today)")
+    merge.add_argument("--with", dest="partner", metavar="ID", help="The virtual ride (id or link): no search")
+    merge.add_argument("--offset", type=int, metavar="SECONDS",
+                       help="Seconds to add to the Garmin clock to land on the virtual ride's (no alignment)")
+    merge.add_argument("--trainer-power", action="store_true",
+                       help="Also the virtual ride's power, as the stream TrainerPower (default: "
+                            "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER)")
+    merge.add_argument("--delete", action="store_true",
+                       help="Delete the virtual ride once its route is in, never one with comments (default: "
+                            "BRIDGE_VIRTUAL_MERGE_DELETE)")
+    merge.add_argument("--recheck", action="store_true", help="Write it again although the route is there")
+    merge.add_argument("--forget", action="store_true",
+                       help="Leave this activity alone from now on – after undoing the merge with Intervals' "
+                            "'Reprocess file' (at once, no --apply needed)")
+    merge.add_argument("--apply", action="store_true", help="Actually write")
     setup = sub.add_parser("setup-fields", help="Preview/create missing private numeric custom fields")
     setup.add_argument("--apply", action="store_true", help="Actually create missing custom fields")
     sync = sub.add_parser("sync", help="Synchronize (local archive only / dry-run by default)")
@@ -731,6 +753,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "compare-fit":
             print(json.dumps(compare_fit(args.file_a, args.file_b), indent=2))
             return 0
+        if args.cmd == "merge-virtual":
+            if bool(args.activity) == bool(args.start):
+                raise ValueError("merge-virtual needs the Garmin activity (i12345678 or its link) or --from, "
+                                 "not both")
+            if args.start and (args.partner or args.offset is not None or args.recheck or args.forget):
+                raise ValueError("--with, --offset, --recheck and --forget go with one activity, not --from")
         if args.cmd == "enrich":
             args.intervals_id = args.intervals_id or args.activity
             if not (args.activity_id or args.intervals_id):
@@ -796,7 +824,7 @@ def main(argv: list[str] | None = None) -> int:
                        # gear touches only the gear field: next to a running `run`, only not twice at once
                        else ("gear",) if args.cmd == "gear"
                        # one activity on request: next to a running `run`, writes are idempotent
-                       else ("enrich",) if args.cmd in ("enrich", "swap")
+                       else ("enrich",) if args.cmd in ("enrich", "swap", "merge-virtual")
                        # the advice fields are the scheduled wellness run's too: never both at once
                        else ("wellness",) if args.cmd in ("imready4", "hrvtrend", "kcal-balance") and args.apply
                        else () if args.cmd in ("imready4", "hrvtrend", "kcal-balance")   # a preview writes nothing
@@ -915,6 +943,8 @@ def main(argv: list[str] | None = None) -> int:
                             apply=args.apply) if x["gear"] not in corrected]
                     print(json.dumps(out, indent=2, ensure_ascii=False, default=str))
                     return 0
+                if args.cmd == "merge-virtual":
+                    return _merge_virtual(args, settings, store)
                 notice_intervals = (IntervalsClient(settings.intervals_api_key, settings.intervals_athlete_id)
                                     if getattr(args, "apply", False) and settings.intervals_api_key else None)
                 garmin = _source(settings, store, notice_intervals, apply=getattr(args, "apply", False))
@@ -1192,6 +1222,40 @@ def main(argv: list[str] | None = None) -> int:
             log.error("%s: %s", type(exc).__name__, str(exc))
         return 1
     return 1
+
+
+def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -> int:
+    """`merge-virtual`: Intervals only, no Garmin sign-in."""
+    from types import SimpleNamespace
+
+    from . import vmerge
+    intervals = IntervalsClient(settings.intervals_api_key, settings.intervals_athlete_id)
+    power = args.trainer_power or settings.virtual_merge_trainer_power
+    delete = args.delete or settings.virtual_merge_delete
+    if args.start:
+        start = date.fromisoformat(args.start)
+        end = date.fromisoformat(args.end) if args.end else datetime.now(settings.timezone).date()
+        if start > end:
+            raise ValueError("--from must not be after --to")
+        out: dict = {}
+        vmerge.merge_pass(SimpleNamespace(virtual_merge=True, virtual_merge_trainer_power=power,
+                                          virtual_merge_delete=delete),
+                          intervals, store, start, end, apply=args.apply, metrics=out)
+        print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
+        return 0 if not out.get("vmerge_failed") else 1
+    iid = intervals_id_from(args.activity)
+    if args.forget:
+        was = vmerge.forget(store, iid)
+        print(json.dumps({"intervals_id": iid, "forgotten": was,
+                          "note": "the bridge leaves this activity alone from now on; Intervals' 'Reprocess file' "
+                                  "takes the route out of it"}, indent=2, default=str))
+        return 0
+    out = vmerge.merge_activity(iid, intervals, store, apply=args.apply,
+                                partner_id=intervals_id_from(args.partner) if args.partner else None,
+                                offset=args.offset, trainer_power=power, delete_partner=delete,
+                                recheck=args.recheck)
+    print(json.dumps(out, indent=2, default=str))
+    return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") else 1
 
 
 if __name__ == "__main__":

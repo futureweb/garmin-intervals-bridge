@@ -31,6 +31,20 @@ configuration:
       replace (default) – the original goes into the same activity: id, notes, comments and edited intervals
       stay, nothing is deleted. upload – the original as a new activity of your own; Garmin's copy is deleted
       (never one with comments or edited intervals).
+  virtual_merge:
+    name: Merge virtual rides into the Garmin ride
+    description: >-
+      When your Garmin and Zwift, MyWhoosh, Rouvy … recorded the same trainer session, the virtual ride's distance,
+      speed, elevation and position go into the Garmin activity; power, heart rate and developer fields stay the
+      Garmin recording's, the Garmin file is not changed.
+  virtual_merge_trainer_power:
+    name: … and the trainer's power as a stream
+    description: The virtual ride's power as the stream "Trainer power", next to your power meter's (created once).
+  virtual_merge_delete:
+    name: … and delete the virtual ride afterwards
+    description: >-
+      Once its route is in the Garmin activity – else Intervals counts the session's load twice. Never one with
+      comments; a paired workout moves to the Garmin activity first.
   imready4:
     name: ImReady4 training advice
     description: Fill the TrainingAdvice wellness field each morning, as ImReady4's script does.

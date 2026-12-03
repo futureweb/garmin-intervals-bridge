@@ -45,6 +45,7 @@ The page's *Log* shows the bridge's log with date and time.
 | Write to Intervals | off = dry run |
 | Swap Garmin's copy for the original | puts your original file in place of the filtered copy – "Reprocess file" then keeps everything; nothing on Garmin Connect is touched |
 | How to swap | `replace` (default): into the same activity, nothing deleted · `upload`: a new activity of your own, Garmin's copy deleted |
+| Merge virtual rides into the Garmin ride | Zwift, MyWhoosh, Rouvy … and your Garmin on the same trainer session: the virtual ride's route, distance, speed and elevation go into the Garmin activity, the Garmin file stays as it is; optionally the trainer's power as a stream and the virtual ride deleted afterwards |
 | ImReady4 / HRV trend advice | the morning training advice into your wellness fields |
 | Poll hours / interval / quiet interval | look for new activities less often, only during the day, or slower at night |
 | Adaptive polling (beta) | learns when your activities usually end and checks often only then – fewer requests for Intervals.icu |

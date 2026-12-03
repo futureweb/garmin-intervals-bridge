@@ -210,6 +210,7 @@ run is exactly what `--apply` would send.
 | `probe [--activity-id]` | Download and archive one original FIT. |
 | `gap --activity-id` | Original vs. the copy Intervals holds; lists everything only the original carries. |
 | `compare-fit A B` | Same comparison for two local files (e.g. against a manual browser export). |
+| `merge-virtual <id or link> [--with ID] [--offset S] [--apply]` | The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session; `--from DATE` for every pair since then, `--forget` after undoing it. See [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md). |
 | `enrich <id or link> [--apply]` | One activity again, compared with what Intervals holds now – after Intervals' *Reprocess file*, or a new custom field or stream. Works next to a running bridge; `--activity-id <garmin id>` instead names the Garmin side. |
 | `watch [--apply]` | Poll Intervals once (~450 bytes); enrich activities seen for the first time. |
 | `sync [--scope all\|activities\|wellness] [--mode enrich\|upload] [--apply]` | Scheduled run over the last days. |
@@ -284,6 +285,18 @@ same recording – its FIT names the same device and creation time; a FIT of ano
 Edge, a Wahoo, Zwift on the same ride) is never replaced. A file that cannot tell (a GPX or TCX)
 only by hand, after the dry run. Activities Intervals got through its Strava connection cannot be
 changed by anyone (`source: STRAVA`).
+
+**Virtual rides** (`BRIDGE_VIRTUAL_MERGE=true`, in every mode that writes to Intervals, off by
+default). When the Garmin device and Zwift, MyWhoosh, Rouvy … recorded the same trainer session,
+the bridge writes the virtual ride's distance, speed, elevation and position into the Garmin
+activity – power, heart rate, developer fields and everything else stay the Garmin recording's,
+and the Garmin file stays untouched (*Reprocess file* undoes it; the next run writes it again
+unless you `merge-virtual <id> --forget`). Only for a Garmin ride without a GPS track and exactly
+one virtual ride covering it, lined up on power, cadence or heart rate – a drifting head-unit
+clock does not matter. Optionally the trainer's power as the stream *Trainer power*
+(`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), and the virtual ride deleted afterwards so its load is
+not counted twice (`BRIDGE_VIRTUAL_MERGE_DELETE`, never one with comments). Details:
+[docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
 
 ## Wellness
 
@@ -710,6 +723,9 @@ win. Relative paths in a settings file count from its folder.
 | `BRIDGE_SWAP` | `false` | `true`: the original of each new activity instead of Garmin's filtered copy (see [Modes](#modes)) |
 | `BRIDGE_SWAP_METHOD` | `replace` | `replace`: the original into the same activity, nothing deleted; `upload`: a new activity of your own, Garmin's copy deleted |
 | `BRIDGE_SWAP_HOURS` | `48` | `upload` only: only copies imported this recently are swapped automatically |
+| `BRIDGE_VIRTUAL_MERGE` | `false` | `true`: the route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session ([docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md)) |
+| `BRIDGE_VIRTUAL_MERGE_TRAINER_POWER` | `false` | `true`: also the virtual ride's power, as the stream *Trainer power* (the field is created once) |
+| `BRIDGE_VIRTUAL_MERGE_DELETE` | `false` | `true`: delete the virtual ride once its route is in – else Intervals counts the session's load twice; never one with comments |
 | `BRIDGE_OPTIONS_FILE` | `/data/options.json` | A Home Assistant app's form, read when there is no settings file (its keys: `home-assistant/config.yaml`) |
 | `BRIDGE_INTERVALS_NOTES` | `true` | When Garmin's session ends and a new `login` is needed, a bridge running with `--apply` puts one note in your Intervals calendar (once per episode, never deleted by the bridge); `false` turns it off |
 

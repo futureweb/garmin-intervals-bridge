@@ -533,7 +533,9 @@ class UI:
                                       "upload": "upload the originals to Intervals",
                                       "backup": "back up Garmin to this computer (no Intervals)"}[settings.mode]
                                      + (f" + swap ({settings.swap_method})"
-                                        if settings.swap and settings.mode == "enrich" else ""))))
+                                        if settings.swap and settings.mode == "enrich" else "")
+                                     + (" + virtual rides merged" if settings.virtual_merge
+                                        and settings.mode != "backup" else ""))))
             if settings.mode != "backup":
                 rows.append(("New activities", self._polls(session, settings, store, now)))
             rows.append(("Day boundary", esc(settings.timezone.key)))
@@ -775,6 +777,10 @@ class UI:
                     ("Calendar note when Garmin needs a sign-in", settings.intervals_notes),
                     ("Swap Garmin's copy for the original", f"{settings.swap} ({settings.swap_method})"
                      if settings.swap else settings.swap),
+                    ("Merge virtual rides into the Garmin ride",
+                     ", ".join([str(settings.virtual_merge)]
+                               + (["TrainerPower"] if settings.virtual_merge_trainer_power else [])
+                               + (["the virtual ride deleted"] if settings.virtual_merge_delete else []))),
                     ("New activities", self._schedule(settings)),
                     ("Alerts", ", ".join(alerts.channels(settings)) or "none (BRIDGE_ALERT_EMAIL, BRIDGE_NTFY_URL)")]
             table = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in rows)
@@ -802,6 +808,15 @@ class UI:
                                         ("upload", "as a new activity of your own – Garmin's copy deleted, never "
                                                    "one with comments or edited intervals")))
                  + '</select></label>'
+                 + box("virtual_merge", "Virtual rides: the route of a Zwift/MyWhoosh/Rouvy ride (distance, speed, "
+                                        "elevation, position) into the Garmin recording of the same session – the "
+                                        "Garmin file stays as it is", settings.virtual_merge)
+                 + box("virtual_merge_trainer_power", "… and the virtual ride's power as the stream TrainerPower, "
+                                                      "next to your power meter's (creates that field)",
+                       settings.virtual_merge_trainer_power)
+                 + box("virtual_merge_delete", "… and delete the virtual ride once its route is in, else Intervals "
+                                               "counts the session's load twice (never one with comments)",
+                       settings.virtual_merge_delete)
                  + '<label>Replace the Intervals API key (leave empty to keep it) <input type="password" '
                    'name="api_key" autocomplete="off"></label>'
                  + '<label>Garmin source <select name="garmin_source">'
@@ -913,7 +928,9 @@ class UI:
                 values["BRIDGE_UI_TRIGGER_TOKEN"] = "" if clear_trigger else secret
         for key, name in (("imready4", "BRIDGE_IMREADY4_ENABLED"), ("hrvtrend", "BRIDGE_HRVTREND_ENABLED"),
                           ("update_check", "BRIDGE_UPDATE_CHECK"), ("intervals_notes", "BRIDGE_INTERVALS_NOTES"),
-                          ("swap", "BRIDGE_SWAP")):
+                          ("swap", "BRIDGE_SWAP"), ("virtual_merge", "BRIDGE_VIRTUAL_MERGE"),
+                          ("virtual_merge_trainer_power", "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER"),
+                          ("virtual_merge_delete", "BRIDGE_VIRTUAL_MERGE_DELETE")):
             values[name] = "true" if form.get(key) == "1" else "false"
         values["BRIDGE_SWAP_METHOD"] = "upload" if form.get("swap_method") == "upload" else "replace"
         problem = self._poll_values(settings, form, values)
