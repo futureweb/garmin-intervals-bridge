@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .fit import FIT_EPOCH, decode_fit
+from .intervals import rate_limited
 from .times import parse_utc
 
 log = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ GAP_SECONDS = 5            # a virtual sample further away than this: no speed t
 STATE_KEY = "vmerge:"              # + Garmin activity's Intervals id: what was merged into it
 PARTNER_KEY = "vmerge-partner:"    # + virtual ride's Intervals id: the Garmin activity it went into
 DELETE_KEY = "vmerge-delete:"      # + virtual ride's Intervals id: a delete to try again
+SKIP_KEY = "vmerge-skip:"          # + Garmin activity's Intervals id: the partner that did not fit (not again)
 TRAINER_POWER = "TrainerPower"
 SEMICIRCLES = 180.0 / 2 ** 31
 _ID = re.compile(r"i?\d{1,20}")
@@ -488,7 +490,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
         partner_id = _checked(str(partner["id"]))
     owner = merged_into(store, partner_id)
     if owner and owner != base_id and _exists(intervals, owner):
-        return {**plan, "outcome": "no_partner", "reason": f"{partner_id} went into {owner} already"}
+        return {**plan, "outcome": "no_partner", "partner": partner_id,
+                "reason": f"{partner_id} went into {owner} already"}
 
     track = _partner_track(partner, intervals, store)
     base_time, base_start, base_track = _base_axis(base, intervals, base_id)
@@ -637,3 +640,87 @@ def retry_deletes(intervals: Any, store: Any) -> int:
             store.set_meta(key, "")
         done += outcome == "deleted"
     return done
+
+
+# ---------------------------------------------------------------------------
+# The scheduled runs
+# ---------------------------------------------------------------------------
+
+def deleted_partner(store: Any, intervals_id: str) -> bool:
+    """A virtual ride the bridge merged and then deleted: not to be looked for or uploaded again."""
+    if not _ID.fullmatch(str(intervals_id or "")):
+        return False
+    base_id = merged_into(store, intervals_id)
+    return bool(base_id and (merge_state(store, base_id) or {}).get("partner_deleted"))
+
+
+def due(item: dict, listed: list[dict], store: Any) -> bool:
+    """Whether a listed activity needs the merge (or the merge again) – from the list alone, so the
+    many activities without a virtual partner cost no request."""
+    iid = str(item.get("id") or "")
+    if not _ID.fullmatch(iid):
+        return False
+    state = merge_state(store, iid)
+    if state and state.get("forgotten"):
+        return False
+    if state and state.get("partner"):
+        return "latlng" not in (item.get("stream_types") or [])       # rebuilt by a reprocess: again
+    partner, _ = find_partner(item, listed)
+    if partner is None:
+        return False
+    pid = str(partner["id"])
+    if store.get_meta(SKIP_KEY + iid) == pid:
+        return False                                                   # did not fit last time
+    owner = merged_into(store, pid)
+    return not owner or owner == iid or owner not in {str(x.get("id")) for x in listed}
+
+
+def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: Any, *, apply: bool,
+               metrics: dict) -> None:
+    """The scheduled part (BRIDGE_VIRTUAL_MERGE=true): every Garmin ride in the window with a
+    virtual ride alongside, and every merged one whose streams a reprocess rebuilt. Problems are
+    logged and counted; they never fail the run they are part of."""
+    if not getattr(settings, "virtual_merge", False):
+        return
+    delete = bool(getattr(settings, "virtual_merge_delete", False))
+    power = bool(getattr(settings, "virtual_merge_trainer_power", False))
+
+    def count(key: str, n: int = 1) -> None:
+        if n:
+            metrics[key] = metrics.get(key, 0) + n
+    try:
+        if delete and apply:
+            count("vmerge_deleted", retry_deletes(intervals, store))
+        listed = intervals.activities(oldest, newest, fields=LIST_FIELDS)
+    except Exception as exc:
+        if rate_limited(exc) is not None:
+            raise
+        log.warning("Virtual merge: activities not listed (%s); next run", type(exc).__name__)
+        count("vmerge_failed")
+        return
+    for item in listed:
+        if not isinstance(item, dict) or not due(item, listed, store):
+            continue
+        iid = str(item["id"])
+        try:
+            out = merge_activity(iid, intervals, store, apply=apply, listed=listed, trainer_power=power,
+                                 delete_partner=delete)
+        except Exception as exc:
+            if rate_limited(exc) is not None:
+                raise
+            log.warning("Virtual merge into %s failed (%s); next run", iid, type(exc).__name__)
+            count("vmerge_failed")
+            continue
+        outcome = out["outcome"]
+        count(f"vmerge_{outcome}")
+        if outcome in ("unaligned", "short_overlap", "no_partner") and out.get("partner"):
+            store.set_meta(SKIP_KEY + iid, str(out["partner"]))
+            why = (out.get("reason") or ("no signal lines them up" if outcome == "unaligned"
+                                         else f"the virtual ride covers {out.get('coverage', 0):.0%} of it"))
+            log.info("Virtual merge: %s and %s not merged – %s (`merge-virtual %s` tries it by hand)",
+                     iid, out["partner"], why, iid)
+        elif outcome == "planned":
+            log.info("DRY-RUN would merge %s into %s: offset %+d s by %s, %.0f %% covered", out["partner"], iid,
+                     out["offset"], out["method"], out["coverage"] * 100)
+        if out.get("delete") == "deleted":
+            count("vmerge_deleted")

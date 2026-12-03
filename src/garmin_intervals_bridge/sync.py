@@ -8,7 +8,7 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import hrvtrend, imready4
+from . import hrvtrend, imready4, vmerge
 from .config import Settings
 from .enrich import (
     SUMMARY_PENDING_DAYS,
@@ -591,6 +591,11 @@ def _sync_one_activity(activity: dict, gid: str, garmin: Any, intervals: Any, st
         metrics["pending"] += int(status == "pending")
         log.info("FIT %s already tracked as %s; not reposting", gid, status)
         return
+    known = store.activity_row(gid)[1]
+    if status == "remote_exists" and known and vmerge.deleted_partner(store, known):
+        log.info("FIT %s: its route went into %s (virtual merge) and it was deleted; not uploaded", gid,
+                 vmerge.merged_into(store, known))
+        return
     # Always re-evaluate remote existence; old manual imports need preservation.
     duplicate = activity_match(activity, remote)
     if duplicate is not None:
@@ -755,6 +760,9 @@ def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Stor
             if attempts is not None:
                 log.warning("Activity %s failed with %s (attempt %d); retrying later with backoff",
                             gid, _error_name(exc), attempts)
+    if not date_range and (metrics["uploaded"] or catch_up):
+        vmerge.merge_pass(settings, intervals, store, start - timedelta(days=1), current + timedelta(days=1),
+                          apply=apply, metrics=metrics)
     if catch_up and not date_range and not metrics["failed"]:
         caught_up(store, "activities")                 # a failed one keeps the window: retried in it
     return metrics
@@ -803,7 +811,7 @@ def sync_enrich(settings: Settings, garmin: Any, intervals: Any, store: Store, *
     metrics = {"seen": 0, "skipped": 0, "deferred": 0, "failed": 0, "unmatched": 0,
                "already_enriched": 0, "nothing_to_add": 0, "planned": 0, "enriched": 0,
                "fields_written": 0, "streams_written": 0, "archived": 0, "on_disk": 0,
-               "archive_pending": 0, "archive_failed": 0}
+               "archive_pending": 0, "archive_failed": 0, "merged_away": 0}
     if not archive_only:
         remote = intervals.activities(start - timedelta(days=1), current + timedelta(days=1),
                                       fields=["id", "external_id", "source", "start_date", "moving_time",
@@ -854,6 +862,8 @@ def sync_enrich(settings: Settings, garmin: Any, intervals: Any, store: Store, *
                                         apply=apply, method="replace", own=True)
                     if swapped:
                         result = {"outcome": "swapped", "intervals_id": swapped}
+            if result is None and vmerge.deleted_partner(store, store.activity_intervals_id(gid) or ""):
+                result = {"outcome": "merged_away"}     # a virtual ride: its route is in a Garmin ride, it is gone
             if result is None:
                 result = enrich_activity(gid, garmin, intervals, store, apply=apply,
                                          remote_candidates=remote, mappings=mappings, garmin_activity=activity)
@@ -894,6 +904,8 @@ def sync_enrich(settings: Settings, garmin: Any, intervals: Any, store: Store, *
         listed = {str(a.get("activityId")) for a in activities}
         _retry_overdue(garmin, intervals, store, metrics, listed, mappings, apply=apply)
         _complete_marked_summaries(garmin, intervals, store, metrics, listed, apply=apply)
+        vmerge.merge_pass(settings, intervals, store, start - timedelta(days=1), current + timedelta(days=1),
+                          apply=apply, metrics=metrics)
         store.set_meta("activity_scan")
         if catch_up:
             caught_up(store, "activities")             # gone through; a failed one is retried by its id
@@ -1736,4 +1748,7 @@ def watch_once(settings: Settings, garmin: Any, intervals: Any, store: Store, *,
         if result["outcome"] in ("planned", "enriched"):
             log.info("Watch: %s %s -> %s fields %s streams %s", result["outcome"].upper(), external, iid,
                      sorted(result["fields"]["writes"]), [w["type"] for w in result["streams"]["writes"]])
+    if metrics["new"]:                 # a Garmin ride or a virtual one arrived: either may complete a pair
+        vmerge.merge_pass(settings, intervals, store, current - timedelta(days=2), current + timedelta(days=1),
+                          apply=apply, metrics=metrics)
     return metrics

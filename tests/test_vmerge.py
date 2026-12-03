@@ -2,6 +2,7 @@
 import math
 import random
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -438,3 +439,158 @@ def test_build_streams_holds_the_route_before_and_after_the_virtual_ride():
     assert s["latlng"][0] == 1.0 and s["latlng"][39] == 20.0
     assert custom[0]["data"][5] is None and custom[0]["data"][15] == 200
     assert stats["covered"] == 25                     # 10..29 plus 5 s of grace after the end
+
+
+# --- the scheduled runs -----------------------------------------------------------------------
+
+def on(**extra):
+    from zoneinfo import ZoneInfo
+    return SimpleNamespace(**{"virtual_merge": True, "virtual_merge_trainer_power": False,
+                              "virtual_merge_delete": False, "timezone": ZoneInfo("Europe/Vienna"),
+                              "activity_days": 3, "wellness_days": 3, "swap": False, **extra})
+
+
+class Counting(Intervals):
+    """Counts what a pass costs."""
+
+    def __init__(self, ride):
+        super().__init__(ride)
+        self.lists, self.gets, self.stream_reads = [], 0, 0
+
+    def activities(self, start, end, fields=None, limit=None):
+        self.lists.append(fields)
+        return super().activities(start, end, fields, limit)
+
+    def activity(self, iid):
+        self.gets += 1
+        return super().activity(iid)
+
+    def streams(self, iid, types=None):
+        self.stream_reads += 1
+        return super().streams(iid, types)
+
+
+def test_the_merge_pass_merges_once_and_again_only_after_a_reprocess(tmp_path):
+    r = Ride(clock=4)
+    i, st, m = Counting(r), Store(tmp_path), {}
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_merged": 1} and i.lists == [vmerge.LIST_FIELDS]
+    i.gets, m = 0, {}
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {} and i.gets == 0                       # merged: nothing asked about it
+    i.reprocess("i100")
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_reapplied": 1}
+    st.close()
+
+
+def test_without_the_setting_the_pass_asks_nothing(tmp_path):
+    r = Ride()
+    i, st, m = Counting(r), Store(tmp_path), {}
+    vmerge.merge_pass(SimpleNamespace(), i, st, None, None, apply=True, metrics=m)
+    assert m == {} and i.lists == [] and i.gets == 0
+    st.close()
+
+
+def test_a_pair_that_does_not_line_up_is_not_tried_on_every_run(tmp_path):
+    r = Ride()
+    i, st, m = Counting(r), Store(tmp_path), {}
+    i.stream_data["i200"] = Ride(seed=9).partner_streams
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_unaligned": 1} and st.get_meta(vmerge.SKIP_KEY + "i100") == "i200"
+    i.gets, i.stream_reads, m = 0, 0, {}
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {} and i.gets == 0 and i.stream_reads == 0
+    out = merge_activity("i100", i, st, apply=False, partner_id="i200", offset=0)   # by hand: still possible
+    assert out["outcome"] == "planned"
+    st.close()
+
+
+def test_a_problem_in_the_pass_never_fails_the_run_but_a_429_pauses_it(tmp_path):
+    r = Ride()
+    i, st, m = Counting(r), Store(tmp_path), {}
+    i.stream_data["i100"] = None                         # reading it breaks
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_failed": 1}
+    i.stream_data["i100"] = r.base_streams
+
+    def busy(*a, **k):
+        raise http_error(429)
+    i.streams = busy
+    with pytest.raises(requests.HTTPError):
+        vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)
+    st.close()
+
+
+def test_the_pass_deletes_when_asked_and_retries_what_waited(tmp_path):
+    r = Ride()
+    i, st, m = Counting(r), Store(tmp_path), {}
+    i.hide_route = True
+    vmerge.merge_pass(on(virtual_merge_delete=True), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_merged": 1} and i.deleted == []
+    i.hide_route, m = False, {}
+    vmerge.merge_pass(on(virtual_merge_delete=True), i, st, None, None, apply=True, metrics=m)
+    assert m == {"vmerge_deleted": 1} and i.deleted == ["i200"]
+    st.close()
+
+
+def test_the_watch_merges_when_the_virtual_ride_arrives_and_stays_quiet_otherwise(tmp_path):
+    from datetime import date
+
+    from garmin_intervals_bridge.sync import watch_once
+    r = Ride()
+    i, st = Counting(r), Store(tmp_path)
+    st.mark_intervals_seen("i100", "555", "GARMIN_CONNECT")            # the Garmin ride came earlier
+    m = watch_once(on(), None, i, st, apply=True, today=date(2026, 5, 28))
+    assert m["new"] == 1 and m["ignored"] == 1 and m["vmerge_merged"] == 1
+    lists = len(i.lists)
+    m = watch_once(on(), None, i, st, apply=True, today=date(2026, 5, 28))
+    assert m["new"] == 0 and "vmerge_merged" not in m and len(i.lists) == lists + 1   # the poll only
+    st.close()
+
+
+def test_upload_mode_does_not_upload_a_merged_and_deleted_virtual_ride_again(tmp_path):
+    from test_fit import build_fit
+
+    from garmin_intervals_bridge.sync import _sync_one_activity
+    r = Ride()
+    i, st = Intervals(r), Store(tmp_path)
+    merge_activity("i100", i, st, apply=True, delete_partner=True)
+    st.atomic_save(st.fit_path("777"), build_fit())
+    st.record_activity("777", "remote_exists", "sha", "i200")           # Zwift's Garmin copy, matched to i200
+    i.upload_fit = lambda *a, **k: pytest.fail("uploaded again")
+    metrics = {"downloaded": 0, "pending": 0, "remote_exists": 0, "would_upload": 0, "uploaded": 0}
+    _sync_one_activity({"activityId": 777, "startTimeGMT": "2026-05-28 20:00:00"}, "777", None, i, st, [],
+                       metrics, apply=True, allow_upload=True)
+    assert metrics["uploaded"] == 0 and st.activity_status("777") == "remote_exists"
+    st.close()
+
+
+def test_enrich_mode_leaves_a_merged_and_deleted_virtual_ride_alone(tmp_path):
+    from datetime import date
+
+    from test_sync_enrich import GarminFake, IntervalsFake, settings
+
+    from garmin_intervals_bridge.sync import sync_enrich
+    st = Store(tmp_path)
+    st.record_enrichment("42", "i42", "sha", [], [])                    # Garmin activity 42 is the virtual ride
+    st.set_meta(vmerge.PARTNER_KEY + "i42", "i100")
+    vmerge._save_state(st, "i100", {"partner": "i42", "partner_deleted": 1})
+    m = sync_enrich(settings(tmp_path), GarminFake(), IntervalsFake(), st, apply=True, today=date(2026, 10, 8))
+    assert m["merged_away"] == 1 and m["enriched"] == 0 and m["unmatched"] == 0
+    st.close()
+
+
+def test_the_three_settings_are_off_unless_set(monkeypatch):
+    from garmin_intervals_bridge import config
+    monkeypatch.setenv("INTERVALS_API_KEY", "not-a-real-key")
+    s = config.Settings.from_env()
+    assert (s.virtual_merge, s.virtual_merge_trainer_power, s.virtual_merge_delete) == (False, False, False)
+    for name in ("BRIDGE_VIRTUAL_MERGE", "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER", "BRIDGE_VIRTUAL_MERGE_DELETE"):
+        monkeypatch.setenv(name, "true")
+    s = config.Settings.from_env()
+    assert (s.virtual_merge, s.virtual_merge_trainer_power, s.virtual_merge_delete) == (True, True, True)
+    monkeypatch.setenv("BRIDGE_VIRTUAL_MERGE", "maybe")
+    with pytest.raises(ValueError, match="BRIDGE_VIRTUAL_MERGE"):
+        config.Settings.from_env()
+    assert config.OPTIONS["virtual_merge_delete"] == "BRIDGE_VIRTUAL_MERGE_DELETE"     # Home Assistant's form
