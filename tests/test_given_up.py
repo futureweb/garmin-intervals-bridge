@@ -159,7 +159,7 @@ def rows(st):
                               "FROM activity").fetchall())
 
 
-def test_a_newer_version_gives_failed_and_given_up_activities_a_fresh_try(tmp_path):
+def test_a_newer_version_gives_failed_and_given_up_activities_a_fresh_try(tmp_path, a_release):
     st = Store(tmp_path)
     given_up(st)
     st.mark_invalid_told(["5"])
@@ -172,7 +172,7 @@ def test_a_newer_version_gives_failed_and_given_up_activities_a_fresh_try(tmp_pa
     assert st.activity_status("5") == "invalid" and st.is_deferred("6")     # opening the store changes nothing
     assert st.retry_after_update() == 2
     assert rows(st) == {"5": "failed,3,-", "6": "failed,5,-", "8": "uploaded,0,-"}   # due now, count kept
-    assert st.get_meta(VERSION_KEY) == __version__
+    assert st.get_meta(VERSION_KEY) == a_release
     assert st.retry_after_update() == 0                             # once per version
     # the same file again: given up at once, and not named again
     st.record_failure("5", "InvalidFIT: FIT CRC check failed", refused="abc")
@@ -204,7 +204,7 @@ def test_an_older_process_next_to_a_newer_one_leaves_the_backoff_alone(tmp_path)
     st.close()
 
 
-def test_the_activity_runs_give_the_fresh_try(tmp_path):
+def test_the_activity_runs_give_the_fresh_try(tmp_path, a_release):
     st, g, i = Store(tmp_path), RefusingGarmin(changing=True), IntervalsFake()
     run(tmp_path, st, g, i)
     assert run(tmp_path, st, g, i)["deferred"] == 1

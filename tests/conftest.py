@@ -39,6 +39,16 @@ def _normal_window(monkeypatch):
     monkeypatch.setattr(autostart, "elevated_window", lambda: False)
 
 
+@pytest.fixture
+def a_release(monkeypatch):
+    """The bridge as a release: a beta (0.13.0b1) is offered no updates, gives no fresh try and shows no
+    version banners, so the tests of those set a release number of their own."""
+    from garmin_intervals_bridge import notices, store, webui
+    for module in (notices, store, webui):
+        monkeypatch.setattr(module, "__version__", "1.2.3")
+    return "1.2.3"
+
+
 LOCAL = ("127.0.0.1", "::1", "localhost")
 
 

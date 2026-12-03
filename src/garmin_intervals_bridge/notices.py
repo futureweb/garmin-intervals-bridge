@@ -43,8 +43,10 @@ def _version(text: str) -> tuple[int, ...] | None:
     return tuple(int(p) for p in text.split(".")) if re.fullmatch(r"\d+(\.\d+){1,3}", text or "") else None
 
 
-def newer_release(current: str = __version__, *, session: Any = None, timeout: float = 10) -> str | None:
-    """The newest release on PyPI if it is newer than this one; None otherwise or when unreachable."""
+def newer_release(current: str | None = None, *, session: Any = None, timeout: float = 10) -> str | None:
+    """The newest release on PyPI if it is newer than this one; None otherwise or when unreachable.
+    A pre-release of the bridge itself (a beta from GitHub) is told nothing: its testers hear of the
+    release where they got the beta."""
     try:
         response = (session or requests).get(PYPI_URL, timeout=timeout)
         response.raise_for_status()
@@ -52,7 +54,7 @@ def newer_release(current: str = __version__, *, session: Any = None, timeout: f
     except Exception as exc:
         log.debug("Update check failed: %s", type(exc).__name__)
         return None
-    mine, theirs = _version(current), _version(latest)
+    mine, theirs = _version(current or __version__), _version(latest)
     return latest if mine and theirs and theirs > mine else None
 
 

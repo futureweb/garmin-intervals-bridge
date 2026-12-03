@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 import requests
 
-from garmin_intervals_bridge import __version__, alerts, autostart, cli, config, notices, wizard
+from garmin_intervals_bridge import alerts, autostart, cli, config, notices, wizard
 from garmin_intervals_bridge.garmin import GarminLoginNeeded
 from garmin_intervals_bridge.store import Store, single_instance
 
@@ -203,11 +203,11 @@ def test_update_check_offers_only_a_newer_final_release():
     assert notices.newer_release("0.8.0", session=PyPI(error=requests.ConnectionError())) is None
 
 
-def test_update_finding_names_the_way_to_update_and_can_be_switched_off():
+def test_update_finding_names_the_way_to_update_and_can_be_switched_off(a_release):
     on = SimpleNamespace(update_check=True)
     finding = notices.update_finding(on, in_container=False, session=PyPI("99.0.0"))
     assert finding["alert"] is False and "pip install --upgrade" in finding["detail"]
-    assert __version__ in finding["detail"]
+    assert a_release in finding["detail"]
     assert "pull the image" in notices.update_finding(on, in_container=True, session=PyPI("99.0.0"))["detail"]
     off = SimpleNamespace(update_check=False)
     assert notices.update_finding(off, in_container=False, session=PyPI("99.0.0")) is None

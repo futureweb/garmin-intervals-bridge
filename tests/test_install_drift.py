@@ -103,18 +103,18 @@ def test_a_page_from_another_install_says_so_and_locks_its_buttons(page, env, ru
     assert "Locked" not in text                                       # "Check now" only wakes the bridge
 
 
-def test_a_page_started_before_the_update_says_so_and_locks_its_buttons(page, env, running):  # noqa: F811
+def test_a_page_started_before_the_update_says_so_and_locks_its_buttons(page, env, running, a_release):  # noqa: F811
     _bridge_says({"version": "99.0.0", "python": sys.executable, "package": PACKAGE, "env_file": str(env.resolve())})
     cookie = signed_in(page)
     text = call(page, "GET", "/", cookie=cookie)[2]
-    assert f"This page still runs {__version__}</b>, the background bridge 99.0.0" in text
+    assert f"This page still runs {a_release}</b>, the background bridge 99.0.0" in text
     assert text.count("This page still runs") == 1                       # not twice with the installed check
     token = csrf(call(page, "GET", "/settings", cookie=cookie)[2])
     text = call(page, "POST", "/settings", {"csrf": token, "timezone": "Europe/Dublin"}, cookie=cookie)[2]
     assert "Locked" in text and "Europe/Vienna" in env.read_text()
 
 
-def test_a_bridge_not_restarted_after_the_update_is_named_and_the_buttons_stay(page, env, running):  # noqa: F811
+def test_a_bridge_not_restarted_after_the_update_is_named_and_the_buttons_stay(page, env, running, a_release):  # noqa: F811
     _bridge_says({"version": "0.1.0", "python": sys.executable, "package": PACKAGE, "env_file": str(env.resolve())})
     cookie = signed_in(page)
     text = call(page, "GET", "/", cookie=cookie)[2]

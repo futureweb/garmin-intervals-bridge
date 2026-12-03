@@ -420,7 +420,7 @@ def test_virtual_rides_are_merged_when_the_settings_page_says_so(page, env):
 
 # ---- after an update: the page that still runs the old version says so ----
 
-def test_a_page_older_than_what_is_installed_says_so(page, monkeypatch):
+def test_a_page_older_than_what_is_installed_says_so(page, monkeypatch, a_release):
     monkeypatch.setattr(webui, "installed_version", lambda: "99.0.0")
     text = call(page, "GET", "/", cookie=signed_in(page))[2]
     assert "This page still runs" in text and "99.0.0 is installed" in text
