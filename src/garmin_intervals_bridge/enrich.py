@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from .fit import decode_fit, sha256
@@ -608,15 +608,44 @@ def plan_streams(messages: dict[str, list[dict]], activity: dict, time_stream: l
 # ---------------------------------------------------------------------------
 
 GARMIN_EXTERNAL = re.compile(r"(?:garmin:)?(\d{1,20})(?:_.*)?")
+# the link Intervals' activity summary carries to Garmin Connect (forum #230: pasted where the Intervals one belongs)
+GARMIN_LINK = re.compile(r"connect\.garmin\.(?:com|cn)/\S*?activity/(\d{1,20})(?!\d)")
+
+
+def garmin_link_id(text: str) -> str | None:
+    """The Garmin activity id in a Garmin Connect link (https://connect.garmin.com/modern/activity/123)."""
+    found = GARMIN_LINK.search(text or "")
+    return found.group(1) if found else None
 
 
 def intervals_id_from(text: str) -> str:
     """'i12345', '12345' or an activity link (https://intervals.icu/activities/i12345) -> 'i12345'."""
     found = re.search(r"/activities/(i?\d{1,20})(?![\d])", text) or re.fullmatch(r"\s*(i?\d{1,20})\s*", text)
     if not found:
+        if garmin_link_id(text):
+            raise ValueError("That is the activity's Garmin Connect link; give its Intervals link "
+                             "(https://intervals.icu/activities/i12345678) or its id")
         raise ValueError("Give an Intervals activity id like i12345678, or the activity's link")
     value = found.group(1)
     return value if value.startswith("i") else f"i{value}"
+
+
+def intervals_id_of(reference: str, store: Any, intervals: Any, *, days: int = 90) -> str:
+    """As `intervals_id_from`, and a Garmin Connect link as well: the Intervals activity that came from
+    that Garmin activity – from the bridge's records, else from the last `days` days (one request)."""
+    gid = garmin_link_id(reference)
+    if gid is None:
+        return intervals_id_from(reference)
+    known = store.activity_intervals_id(gid)
+    if known:
+        return known if known.startswith("i") else f"i{known}"
+    today = date.today()
+    for item in intervals.activities(today - timedelta(days=days), today + timedelta(days=1),
+                                     fields=["id", "external_id"]):
+        if isinstance(item, dict) and garmin_id_from(item.get("external_id")) == gid:
+            return str(item["id"])
+    raise ValueError(f"No Intervals activity of the last {days} days came from Garmin activity {gid}; give the "
+                     f"activity's Intervals link (https://intervals.icu/activities/i12345678) or its id")
 
 
 def garmin_id_from(external_id: object) -> str | None:

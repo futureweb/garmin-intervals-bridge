@@ -16,7 +16,15 @@ from .backup import backup_once, backup_range
 from .backup import describe as describe_backup
 from .charts import setup_charts
 from .config import Settings, _flag, configured_log_file, effective_source, install, load_env_file
-from .enrich import enrich_activity, exact_match, gap_report, intervals_id_from, match_activity, resolve_one
+from .enrich import (
+    enrich_activity,
+    exact_match,
+    gap_report,
+    intervals_id_from,
+    intervals_id_of,
+    match_activity,
+    resolve_one,
+)
 from .fit import compare_fit, extract_original_fit, sha256
 from .garmin import DAY_ENDPOINTS, GarminBlocked, GarminLoginNeeded, GarminSource, parse_endpoints
 from .gear import SensorCache as GearSensors
@@ -111,7 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
                                                  "recording of the same session – one activity, or every one in "
                                                  "a date range (dry run unless --apply; BRIDGE_VIRTUAL_MERGE=true "
                                                  "does it for every new one; works next to a running bridge)")
-    merge.add_argument("activity", nargs="?", help="The Garmin activity in Intervals: its id (i12345678) or its link")
+    merge.add_argument("activity", nargs="?", help="The Garmin activity in Intervals: its id (i12345678) or its link "
+                                                   "(the Garmin Connect link works too)")
     merge.add_argument("--from", dest="start", metavar="DATE",
                        help="Every Garmin ride from this day on (YYYY-MM-DD) instead of one")
     merge.add_argument("--to", dest="end", metavar="DATE", help="... up to this day (default: today)")
@@ -1245,7 +1254,7 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
                           intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete)
         print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
         return 0 if not out.get("vmerge_failed") else 1
-    iid = intervals_id_from(args.activity)
+    iid = intervals_id_of(args.activity, store, intervals)
     if args.forget:
         was = vmerge.forget(store, iid)
         print(json.dumps({"intervals_id": iid, "forgotten": was,
@@ -1253,7 +1262,7 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
                                   "takes the route out of it"}, indent=2, default=str))
         return 0
     out = vmerge.merge_activity(iid, intervals, store, apply=args.apply,
-                                partner_id=intervals_id_from(args.partner) if args.partner else None,
+                                partner_id=intervals_id_of(args.partner, store, intervals) if args.partner else None,
                                 offset=args.offset, trainer_power=power, delete_partner=delete,
                                 delete_merged=args.delete, recheck=args.recheck)
     print(json.dumps(out, indent=2, default=str))

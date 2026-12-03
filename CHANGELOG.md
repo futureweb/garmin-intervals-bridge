@@ -21,6 +21,9 @@
 
 ### Fixed
 
+- **`merge-virtual` takes the Garmin Connect link** (thanks MedTechCD): the activity summary in Intervals links
+  to Garmin Connect, and that link was refused. The bridge now finds the Intervals activity that came from it;
+  the other commands say it is the Garmin link and ask for the Intervals one.
 - **Autostart switched off in Task Scheduler** (Windows): the status page said "Starts when you log in: yes"
   for a task switched off there, and offered to restart it. It now says it is switched off, in every Windows
   language, and that `autostart` switches it on again.

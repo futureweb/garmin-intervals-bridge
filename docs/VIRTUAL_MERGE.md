@@ -66,7 +66,8 @@ garmin-intervals-bridge merge-virtual <id> --forget                             
 garmin-intervals-bridge merge-virtual --from 2026-10-01 --delete                      # the virtual rides of earlier merges: dry run
 ```
 
-`--trainer-power` and `--delete` add the options for that run; `--delete` given here also deletes
+The activity: its Intervals id or link, or its Garmin Connect link (the one in the activity's summary in
+Intervals). `--trainer-power` and `--delete` add the options for that run; `--delete` given here also deletes
 the virtual ride of an activity merged while deleting was off. Works without `BRIDGE_VIRTUAL_MERGE`,
 next to a running bridge, and needs no Garmin sign-in.
 

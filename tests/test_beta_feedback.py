@@ -3,10 +3,12 @@ virtual ride – the page lists it with a button instead of deleting by itself; 
 off in Task Scheduler was shown as "starts when you log in: yes"."""
 from types import SimpleNamespace
 
+import pytest
 import requests
 from test_webui import call, csrf, env, page, signed_in  # noqa: F401  (fixtures)
 
-from garmin_intervals_bridge import autostart, vmerge, webui
+from garmin_intervals_bridge import autostart, cli, vmerge, webui
+from garmin_intervals_bridge.enrich import intervals_id_from, intervals_id_of
 from garmin_intervals_bridge.store import Store
 
 # ---- the page: virtual rides of merges made while deleting was off ----
@@ -121,3 +123,45 @@ def test_the_page_says_a_switched_off_task_does_not_start_and_offers_no_restart(
     assert "switched off in Task Scheduler" not in text
     saved = call(page, "POST", "/settings", {"csrf": csrf(text), "timezone": "Europe/Vienna"}, cookie=cookie)[2]
     assert "Restart the background bridge now" in saved
+
+
+# ---- the Garmin Connect link, pasted where the Intervals one belongs (forum #230) ----
+
+LINK = "https://connect.garmin.com/modern/activity/25280441183"
+
+
+class Listed:
+    def __init__(self):
+        self.lists = 0
+
+    def activities(self, start, end, fields=None, limit=None):
+        self.lists += 1
+        return [{"id": "i5", "external_id": "111"}, {"id": "i217873607", "external_id": "25280441183"}]
+
+
+def test_a_garmin_connect_link_finds_the_intervals_activity_that_came_from_it(tmp_path):
+    with pytest.raises(ValueError, match="Garmin Connect link; give its Intervals link"):
+        intervals_id_from(LINK)                                          # the commands without the lookup say so
+    store, listed = Store(tmp_path), Listed()
+    assert intervals_id_of(LINK, store, listed) == "i217873607" and listed.lists == 1
+    assert intervals_id_of("https://intervals.icu/activities/i42", store, listed) == "i42" and listed.lists == 1
+    store.record_enrichment("25280441183", "i217873607", "sha", [], [])
+    assert intervals_id_of(LINK + "?share=1", store, listed) == "i217873607" and listed.lists == 1   # known: no request
+    with pytest.raises(ValueError, match="No Intervals activity of the last 90 days came from Garmin activity 999"):
+        intervals_id_of("https://connect.garmin.com/modern/activity/999", store, listed)
+    store.close()
+
+
+def test_merge_virtual_takes_the_garmin_connect_link(tmp_path, monkeypatch, capsys):
+    import json
+
+    from test_vmerge import Intervals, Ride
+    i = Intervals(Ride(clock=4))
+    i.objs["i100"]["external_id"] = "25280441183"
+    for name, value in (("BRIDGE_DATA_DIR", str(tmp_path)), ("GARMIN_TOKEN_DIR", str(tmp_path / "tokens")),
+                        ("INTERVALS_API_KEY", "not-a-real-key"), ("BRIDGE_TIMEZONE", "Europe/Vienna")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(cli, "IntervalsClient", lambda *a, **k: i)
+    assert cli.main(["merge-virtual", LINK]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["intervals_id"] == "i100" and out["outcome"] == "planned"
