@@ -123,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
                             "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER)")
     merge.add_argument("--delete", action="store_true",
                        help="Delete the virtual ride once its route is in, never one with comments (default: "
-                            "BRIDGE_VIRTUAL_MERGE_DELETE)")
+                            "BRIDGE_VIRTUAL_MERGE_DELETE); given here, also the virtual rides of earlier merges")
     merge.add_argument("--recheck", action="store_true", help="Write it again although the route is there")
     merge.add_argument("--forget", action="store_true",
                        help="Leave this activity alone from now on – after undoing the merge with Intervals' "
@@ -676,7 +676,9 @@ def _autostart(args: argparse.Namespace, settings: Settings) -> int:
         raise ValueError(f"No settings file: run `{wizard.command_name()} setup` first (or pass --env-file)")
     if args.status:
         state = autostart.status(settings.env_file)
-        print(f"Autostart ({state['kind']}): {'set up' if state['installed'] else 'not set up'}")
+        print(f"Autostart ({state['kind']}): " + ("not set up" if not state["installed"] else
+              "set up, but switched off in Task Scheduler (`autostart` switches it on again)"
+              if state.get("enabled") is False else "set up"))
         runs = autostart.registered(settings.env_file) if state["installed"] else None
         if runs:
             print(f"Starts: {runs['python']} with the settings {runs['env_file'] or '(none named)'}")
@@ -1240,7 +1242,7 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
         out: dict = {}
         vmerge.merge_pass(SimpleNamespace(virtual_merge=True, virtual_merge_trainer_power=power,
                                           virtual_merge_delete=delete),
-                          intervals, store, start, end, apply=args.apply, metrics=out)
+                          intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete)
         print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
         return 0 if not out.get("vmerge_failed") else 1
     iid = intervals_id_from(args.activity)
@@ -1253,9 +1255,10 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
     out = vmerge.merge_activity(iid, intervals, store, apply=args.apply,
                                 partner_id=intervals_id_from(args.partner) if args.partner else None,
                                 offset=args.offset, trainer_power=power, delete_partner=delete,
-                                recheck=args.recheck)
+                                delete_merged=args.delete, recheck=args.recheck)
     print(json.dumps(out, indent=2, default=str))
-    return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") else 1
+    return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") and \
+        out.get("delete") != "delete_failed" else 1
 
 
 if __name__ == "__main__":

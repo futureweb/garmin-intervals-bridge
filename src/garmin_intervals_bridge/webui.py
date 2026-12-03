@@ -45,7 +45,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
-from . import __version__, alerts, autostart, hrvtrend, imready4, notices, polling
+from . import __version__, alerts, autostart, hrvtrend, imready4, notices, polling, vmerge
 from .charts import setup_charts
 from .config import (
     GARMIN_SOURCES,
@@ -65,7 +65,7 @@ from .gear import load_config as load_gear_config
 from .gear import report as gear_report
 from .gear import save_config as save_gear_config
 from .health import silent_error_checks
-from .intervals import IntervalsClient
+from .intervals import IntervalsClient, rate_limited
 from .personal import AUTH_WAIT_KEY, KEY_ALONE_MISSING, PersonalGarminSource
 from .personal import PAUSE_KEY as PERSONAL_PAUSE_KEY
 from .sources import garmin_source, remember_direct_profile, source_status
@@ -87,6 +87,8 @@ PLACEHOLDER = "change-me-please"           # what the templates ship with; never
 INGRESS_IP = "172.30.32.2"                 # Home Assistant's ingress proxy: the only client then
 INGRESS_PATH = re.compile(r"/api/hassio_ingress/[A-Za-z0-9_-]{1,200}")
 LOG_LINES = 300
+VMERGE_BACKLOG_SHOWN = 20                  # virtual rides listed by name above the delete button
+VMERGE_DELETE_AT_ONCE = 50                 # deleted per click (four requests each); the rest on the next
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
                                "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
@@ -470,10 +472,13 @@ class UI:
             kind = autostart.platform()
             if not self.in_run and kind != "container" and settings.env_file is not None:
                 state = autostart.status(settings.env_file)
+                switched_off = state["installed"] and state.get("enabled") is False
                 rows.append(("Starts when you log in to this computer",
+                             '<span class="warn">no</span> &middot; switched off in Task Scheduler; '
+                             '<code>autostart</code> switches it on again' if switched_off else
                              '<span class="ok">yes</span>' if state["installed"] else
                              '<span class="warn">no</span> &middot; set it up with <code>autostart</code>'))
-                if state["installed"] and not alive:
+                if state["installed"] and not alive and not switched_off:
                     # set up, but no background bridge: say why it does not stay up (forum #201)
                     why = []
                     if state.get("last_exit") and state["last_exit"] not in ("0", "(never exited)"):
@@ -786,7 +791,8 @@ class UI:
             table = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in rows)
             where = settings_source(self.ingress)
             return self.page(session, "Settings", f'{message}<section><p>These come from {where}; change them '
-                             f'there.</p><table>{table}</table></section>{self._test_form(session, settings)}')
+                             f'there.</p><table>{table}</table></section>{self._vmerge_backlog(session, settings)}'
+                             f'{self._test_form(session, settings)}')
 
         def box(name: str, label: str, value: bool) -> str:
             return (f'<label><input type="checkbox" name="{name}" value="1"{" checked" if value else ""}> '
@@ -815,7 +821,8 @@ class UI:
                                                       "next to your power meter's (creates that field)",
                        settings.virtual_merge_trainer_power)
                  + box("virtual_merge_delete", "… and delete the virtual ride once its route is in, else Intervals "
-                                               "counts the session's load twice (never one with comments)",
+                                               "counts the session's load twice (never one with comments; from the "
+                                               "next merge on)",
                        settings.virtual_merge_delete)
                  + '<label>Replace the Intervals API key (leave empty to keep it) <input type="password" '
                    'name="api_key" autocomplete="off"></label>'
@@ -860,7 +867,65 @@ class UI:
             hint = f'<p class="muted">{esc(alerts.HINTS[server[0]])}</p>'
         return self.page(session, "Settings", f'{message}<section>{self.form(session, "/settings", inner, "Save")}'
                          f'{hint}<p class="muted">Saved in {esc(settings.env_file)}</p></section>'
-                         f'{self._test_form(session, settings)}')
+                         f'{self._vmerge_backlog(session, settings)}{self._test_form(session, settings)}')
+
+    # ---- virtual rides merged while deleting was off ----
+
+    def _vmerge_backlog(self, session: Session, settings: Settings) -> str:
+        """Deleting switched on after some merges: those virtual rides stay until asked for here – a box
+        ticked later never deletes what was merged before. From the bridge's records, no request."""
+        if not settings.virtual_merge_delete:
+            return ""
+        store = Store(settings.data_dir)
+        try:
+            backlog = vmerge.undeleted(store)
+        finally:
+            store.close()
+        if not backlog:
+            return ""
+        shown = backlog[:VMERGE_BACKLOG_SHOWN]
+        items = "".join(f'<li>{_activity_link(b["partner"])}'
+                        + (f' ({esc(b["device"])})' if b.get("device") else "")
+                        + f' &rarr; its route is in {_activity_link(b["base"])}</li>' for b in shown)
+        more = f"<li>… and {len(backlog) - len(shown)} more</li>" if len(backlog) > len(shown) else ""
+        several = len(backlog) > 1
+        count = f"{len(backlog)} virtual ride{'s' if several else ''}"
+        return (f'<section><h2>Virtual rides merged before deleting was on</h2>'
+                f'<p>{count} whose route is already in the Garmin activity {"are" if several else "is"} '
+                f'still in Intervals, so the session\'s load counts twice. The box deletes only on merges from '
+                f'then on; the button deletes {"these" if several else "this one"}.</p><ul>{items}{more}</ul>'
+                + self.form(session, "/settings/vmerge-delete", "",
+                            f"Delete these {count}" if several else "Delete this virtual ride")
+                + '<p class="muted">The same checks as right after a merge: never one with comments, and a '
+                  'planned workout paired with it moves to the Garmin activity first.</p></section>')
+
+    def vmerge_delete_post(self, session: Session, query: dict, form: dict) -> str:
+        settings = self.settings()
+        if not settings.virtual_merge_delete:
+            return self.settings_page(session, '<p class="warn">Deleting virtual rides is off; nothing was '
+                                               'deleted.</p>')
+        store = Store(settings.data_dir)
+        done: dict[str, list[str]] = {}
+        try:
+            backlog = vmerge.undeleted(store)[:VMERGE_DELETE_AT_ONCE]
+            intervals = self._intervals(settings) if backlog else None
+            for item in backlog:
+                try:
+                    outcome = vmerge.delete_merged_partner(item["base"], intervals, store, apply=True)
+                except Exception as exc:
+                    outcome = f"not deleted ({type(exc).__name__}); try again later"
+                    if rate_limited(exc) is not None:
+                        done.setdefault(outcome, []).append(item["partner"])
+                        break
+                done.setdefault(outcome, []).append(item["partner"])
+        finally:
+            store.close()
+        log.info("Virtual rides of earlier merges deleted from the web page: %s",
+                 {k: len(v) for k, v in done.items()})
+        lines = "".join(f'<li>{esc(outcome)}: {esc(", ".join(ids))}</li>' for outcome, ids in done.items())
+        cls = "ok" if set(done) <= {"deleted", "gone already"} else "warn"
+        return self.settings_page(session, f'<section><p class="{cls}"><b>Virtual rides of earlier merges:</b></p>'
+                                           f'<ul>{lines or "<li>none left to delete</li>"}</ul></section>')
 
     def _schedule(self, settings: Settings) -> str:
         store = Store(settings.data_dir)
@@ -1014,7 +1079,7 @@ class UI:
             from .personal import validated_key
             validated_key(settings.data_dir)
         if not self.in_run and autostart.platform() != "container" and \
-                autostart.status(settings.env_file)["installed"]:
+                _can_restart(autostart.status(settings.env_file)):
             restart = self.form(session, "/restart", "", "Restart the background bridge now", light=True)
         elif self.in_run:
             restart = "<p>Restart the bridge to use them.</p>"
@@ -1456,11 +1521,21 @@ def _comparison_table(c: dict) -> str:
 
 GET_PAGES = {"/": "status", "/garmin": "garmin_get", "/settings": "settings", "/actions": "actions", "/log": "log_page"}
 POST_PAGES = {"/garmin": "garmin_post", "/garmin/mfa": "garmin_mfa", "/settings": "settings_post",
-              "/settings/test": "alert_test",
+              "/settings/test": "alert_test", "/settings/vmerge-delete": "vmerge_delete_post",
               "/restart": "restart_post", "/actions/gear": "gear_post", "/actions/gear-apply": "gear_apply",
               "/actions/charts": "charts_post", "/actions/advice": "advice_post", "/actions/enrich": "enrich_post",
               "/actions/enrich-apply": "enrich_apply", "/poll-now": "poll_now",
               "/actions/backfill": "backfill_post", "/actions/backfill-start": "backfill_start"}
+
+
+def _activity_link(intervals_id: str) -> str:
+    return (f'<a href="https://intervals.icu/activities/{esc(intervals_id)}" target="_blank" rel="noopener">'
+            f"{esc(intervals_id)}</a>")
+
+
+def _can_restart(state: dict) -> bool:
+    """Set up, and not switched off in Task Scheduler (a switched-off task does not run)."""
+    return bool(state.get("installed")) and state.get("enabled") is not False
 
 
 def handler_for(ui: UI) -> type[BaseHTTPRequestHandler]:

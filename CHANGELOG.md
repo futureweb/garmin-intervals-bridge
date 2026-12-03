@@ -14,8 +14,16 @@
   Optionally the trainer's power as the stream *Trainer power*, next to the power meter's
   (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), and the virtual ride deleted afterwards, so Intervals does not count
   the session's load twice (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the
-  Garmin activity first). On the web page under *Settings*; by hand and for the past: `merge-virtual`. Details:
-  [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+  Garmin activity first). Deleting applies to merges from the moment it is switched on; virtual rides merged
+  before stay until you ask: *Settings* lists them with a button (thanks MedTechCD for the first test), or
+  `merge-virtual … --delete`. On the web page under *Settings*; by hand and for the past: `merge-virtual`.
+  Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+
+### Fixed
+
+- **Autostart switched off in Task Scheduler** (Windows): the status page said "Starts when you log in: yes"
+  for a task switched off there, and offered to restart it. It now says it is switched off, in every Windows
+  language, and that `autostart` switches it on again.
 
 ## 0.12.23 — 2026-12-01
 

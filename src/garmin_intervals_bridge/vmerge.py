@@ -437,7 +437,7 @@ def _exists(intervals: Any, activity_id: str) -> bool:
 
 def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, listed: list[dict] | None = None,
                    partner_id: str | None = None, offset: int | None = None, trainer_power: bool = False,
-                   delete_partner: bool = False, recheck: bool = False) -> dict:
+                   delete_partner: bool = False, delete_merged: bool = False, recheck: bool = False) -> dict:
     """Merge the virtual ride recorded alongside into this Garmin activity (dry run unless `apply`).
 
     Outcomes:
@@ -451,6 +451,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
       merged          written
       reapplied       written again after Intervals rebuilt the streams ("Reprocess file")
     `partner_id` names the virtual ride (no search), `offset` the clock difference (no alignment).
+    `delete_merged` (only by hand: `merge-virtual … --delete`): an activity merged while deleting was
+    off has its virtual ride deleted now – `delete` says how that went.
     """
     base_id = _checked(base_id)
     base = intervals.activity(base_id)
@@ -461,7 +463,10 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
         return {**plan, "outcome": "forgotten", "partner": state.get("partner")}
     if state and state.get("partner") and not state.get("forgotten") and partner_id in (None, state["partner"]):
         if "latlng" in (base.get("stream_types") or []) and not recheck:
-            return {**plan, "outcome": "already_merged", "partner": state["partner"]}
+            out = {**plan, "outcome": "already_merged", "partner": state["partner"]}
+            if delete_merged and _undeleted(state):
+                out["delete"] = delete_merged_partner(base_id, intervals, store, apply=apply)
+            return out
         return _reapply(base_id, base, state, intervals, store, apply=apply, trainer_power=trainer_power)
 
     if partner_id is not None:
@@ -580,7 +585,7 @@ def delete_partner_activity(base_id: str, partner: dict, intervals: Any, store: 
     if state.get("forgotten") or state.get("partner") != partner_id:
         return "kept: it is not merged into the Garmin activity (any more)"
     if load_track(store, partner_id) is None:
-        return "kept: no copy of it on disk"
+        return _kept(store, base_id, state, "no copy of it on disk")
     base = intervals.activity(base_id)
     if "latlng" not in (base.get("stream_types") or []):
         store.set_meta(DELETE_KEY + partner_id, base_id)        # Intervals may list it a moment later
@@ -588,9 +593,9 @@ def delete_partner_activity(base_id: str, partner: dict, intervals: Any, store: 
     try:
         comments = intervals.activity_messages(partner_id)
     except Exception:
-        comments = [None]                          # unreadable counts as comments: keep it
+        return "kept: its comments could not be read"         # as if it had some – this time
     if comments:
-        return "kept: it has comments"
+        return _kept(store, base_id, state, "it has comments")
     event = partner.get("paired_event_id")
     if event and not base.get("paired_event_id"):
         try:
@@ -616,6 +621,54 @@ def _delete(partner_id: str, base_id: str, intervals: Any, store: Any) -> str:
     _save_state(store, base_id, {**state, "partner_deleted": time.time()})
     log.info("Virtual merge: %s deleted, its route is on %s", partner_id, base_id)
     return "deleted"
+
+
+def _kept(store: Any, base_id: str, state: dict, reason: str) -> str:
+    """A virtual ride that stays for good (comments, no copy on disk): not offered for deleting again."""
+    _save_state(store, base_id, {**state, "partner_kept": reason})
+    return f"kept: {reason}"
+
+
+def _undeleted(state: dict | None) -> bool:
+    return bool(state and state.get("partner") and not state.get("forgotten") and not state.get("partner_deleted")
+                and not state.get("partner_gone") and not state.get("partner_kept"))
+
+
+def undeleted(store: Any) -> list[dict]:
+    """Merges whose virtual ride is still in Intervals as far as the bridge knows – made while deleting
+    was off. From the bridge's own records, no request: what the page offers to delete."""
+    found = []
+    for key, raw in store.meta_items(STATE_KEY + "*"):
+        base_id = key[len(STATE_KEY):]
+        try:
+            state = json.loads(raw) if raw else None
+        except ValueError:
+            continue
+        if isinstance(state, dict) and _ID.fullmatch(base_id) and _undeleted(state):
+            found.append({"base": base_id, "partner": str(state["partner"]), "device": state.get("device"),
+                          "at": state.get("at")})
+    return sorted(found, key=lambda item: item.get("at") or 0)
+
+
+def delete_merged_partner(base_id: str, intervals: Any, store: Any, *, apply: bool) -> str:
+    """The virtual ride of an earlier merge, made while deleting was off – only when asked for (the
+    page's button, `merge-virtual … --delete`), never because the box was ticked later; with the
+    same checks as right after a merge."""
+    state = merge_state(store, base_id)
+    if state is None or not _undeleted(state):
+        return "nothing to delete"
+    partner_id = str(state["partner"])
+    try:
+        partner = intervals.activity(partner_id)
+    except Exception as exc:
+        if _status(exc) != 404:
+            raise
+        _save_state(store, base_id, {**state, "partner_gone": time.time()})
+        return "gone already"
+    partner["id"] = partner_id
+    if not apply:
+        return "planned"
+    return delete_partner_activity(base_id, partner, intervals, store)
 
 
 def retry_deletes(intervals: Any, store: Any) -> int:
@@ -685,7 +738,7 @@ def due(item: dict, listed: list[dict], store: Any) -> bool:
 
 
 def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: Any, *, apply: bool,
-               metrics: dict) -> None:
+               metrics: dict, delete_merged: bool = False) -> None:
     """The scheduled part (BRIDGE_VIRTUAL_MERGE=true): every Garmin ride in the window with a
     virtual ride alongside, and every merged one whose streams a reprocess rebuilt. Problems are
     logged and counted; they never fail the run they are part of."""
@@ -708,12 +761,15 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         count("vmerge_failed")
         return
     for item in listed:
-        if not isinstance(item, dict) or not due(item, listed, store):
+        if not isinstance(item, dict):
             continue
-        iid = str(item["id"])
+        iid = str(item.get("id") or "")
+        earlier = delete_merged and _ID.fullmatch(iid) is not None and _undeleted(merge_state(store, iid))
+        if not earlier and not due(item, listed, store):
+            continue
         try:
             out = merge_activity(iid, intervals, store, apply=apply, listed=listed, trainer_power=power,
-                                 delete_partner=delete)
+                                 delete_partner=delete, delete_merged=delete_merged)
         except Exception as exc:
             if rate_limited(exc) is not None:
                 raise
@@ -731,5 +787,12 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         elif outcome == "planned":
             log.info("DRY-RUN would merge %s into %s: offset %+d s by %s, %.0f %% covered", out["partner"], iid,
                      out["offset"], out["method"], out["coverage"] * 100)
-        if out.get("delete") == "deleted":
+        elif outcome == "already_merged" and out.get("delete") == "planned":
+            log.info("DRY-RUN would delete %s: its route went into %s earlier", out["partner"], iid)
+        deleted = str(out.get("delete") or "")
+        if deleted == "deleted":
             count("vmerge_deleted")
+        elif deleted == "planned" and outcome == "already_merged":
+            count("vmerge_delete_planned")
+        elif deleted.startswith("kept"):
+            count("vmerge_delete_kept")

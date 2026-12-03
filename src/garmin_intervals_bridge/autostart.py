@@ -142,6 +142,8 @@ def plan(env_file: Path, *, mode: str = "enrich", home: Path | None = None, kind
                 "remove": [["schtasks", "/End", "/TN", NAME], ["schtasks", "/Delete", "/TN", NAME, "/F"]],
                 "remove_files": [str(xml)],
                 "status": ["schtasks", "/Query", "/TN", NAME, "/FO", "LIST"],
+                # switched off in Task Scheduler: only the XML says so in every language
+                "status_xml": ["schtasks", "/Query", "/TN", NAME, "/XML"],
                 "log": "Task Scheduler (taskschd.msc) lists it as '" + NAME + "'"}
     if kind == "macos":
         plist = home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
@@ -364,8 +366,24 @@ def status(env_file: Path, *, runner: Runner | None = None, home: Path | None = 
         # the twelve lines shown): what the page says when the background bridge does not stay up
         state = re.search(r"^\s*state = (.+)$", detail, re.M)
         last_exit = re.search(r"^\s*last exit (?:code|status) = (.+)$", detail, re.M)
-        return {"kind": steps["kind"], "installed": True, "detail": "\n".join(detail.splitlines()[:12]),
-                "state": state.group(1).strip() if state else None,
-                "last_exit": last_exit.group(1).strip() if last_exit else None}
+        result = {"kind": steps["kind"], "installed": True, "detail": "\n".join(detail.splitlines()[:12]),
+                  "state": state.group(1).strip() if state else None,
+                  "last_exit": last_exit.group(1).strip() if last_exit else None}
     except Exception:
         return {"kind": steps["kind"], "installed": False, "detail": "not set up"}
+    if steps.get("status_xml"):
+        result["enabled"] = _task_enabled(runner or _run, steps["status_xml"])
+    return result
+
+
+def _task_enabled(run: Runner, cmd: list[str]) -> bool | None:
+    """False for a task switched off in Task Scheduler (its <Settings><Enabled>false), None when the XML
+    is not to be had – then the page says what it said before."""
+    try:
+        xml = (getattr(run(cmd), "stdout", "") or "").replace("\x00", "")     # UTF-16 read byte by byte
+    except Exception:
+        return None
+    block = re.search(r"<Settings>(.*?)</Settings>", xml, re.S)
+    if not block:
+        return None
+    return not re.search(r"<Enabled>\s*false\s*</Enabled>", block.group(1), re.I)

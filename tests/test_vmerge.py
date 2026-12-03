@@ -395,12 +395,21 @@ def test_the_virtual_ride_is_deleted_after_the_merge_and_its_workout_moves_over(
     st.close()
 
 
-@pytest.mark.parametrize("comments", [[{"content": "nice"}], http_error(500)])
-def test_a_virtual_ride_with_comments_stays(tmp_path, comments):
+def test_a_virtual_ride_with_comments_stays_and_is_not_offered_again(tmp_path):
     r, i, st = setup(tmp_path)
-    i.comments["i200"] = comments                    # unreadable counts as comments
+    i.comments["i200"] = [{"content": "nice"}]
     out = merge_activity("i100", i, st, apply=True, delete_partner=True)
     assert out["outcome"] == "merged" and out["delete"] == "kept: it has comments" and i.deleted == []
+    assert merge_state(st, "i100")["partner_kept"] == "it has comments" and vmerge.undeleted(st) == []
+    st.close()
+
+
+def test_comments_that_cannot_be_read_keep_the_virtual_ride_this_time_only(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.comments["i200"] = http_error(500)             # unreadable counts as comments ...
+    out = merge_activity("i100", i, st, apply=True, delete_partner=True)
+    assert out["delete"] == "kept: its comments could not be read" and i.deleted == []
+    assert [b["partner"] for b in vmerge.undeleted(st)] == ["i200"]       # ... but may be deleted later
     st.close()
 
 
@@ -424,6 +433,58 @@ def test_a_forgotten_merge_never_deletes_the_virtual_ride(tmp_path):
     forget(st, "i100")
     i.hide_route = False
     assert retry_deletes(i, st) == 0 and i.deleted == []
+    st.close()
+
+
+# --- deleting switched on after the merge: only when asked for --------------------------------
+
+def test_a_box_ticked_later_deletes_nothing_by_itself(tmp_path):
+    r = Ride()
+    i, st, m = Counting(r), Store(tmp_path), {}
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics=m)            # merged, deleting off
+    assert m == {"vmerge_merged": 1}
+    m = {}
+    vmerge.merge_pass(on(virtual_merge_delete=True), i, st, None, None, apply=True, metrics=m)
+    assert m == {} and i.deleted == []                                           # ticked later: stays
+    assert vmerge.undeleted(st) == [{"base": "i100", "partner": "i200", "device": "ZWIFT",
+                                     "at": merge_state(st, "i100")["at"]}]
+    st.close()
+
+
+def test_asked_for_the_virtual_ride_of_an_earlier_merge_is_deleted_with_the_same_checks(tmp_path):
+    r, i, st = setup(tmp_path)
+    i.objs["i200"]["paired_event_id"] = 55
+    merge_activity("i100", i, st, apply=True)
+    out = merge_activity("i100", i, st, apply=False, delete_merged=True)
+    assert out["outcome"] == "already_merged" and out["delete"] == "planned" and i.deleted == []
+    assert merge_activity("i100", i, st, apply=True)["outcome"] == "already_merged" and i.deleted == []
+    out = merge_activity("i100", i, st, apply=True, delete_merged=True)
+    assert out["delete"] == "deleted" and i.deleted == ["i200"]
+    assert ("i100", {"paired_event_id": 55}) in i.updates
+    assert merge_state(st, "i100")["partner_deleted"] and vmerge.undeleted(st) == []
+    assert "delete" not in merge_activity("i100", i, st, apply=True, delete_merged=True)    # done
+    st.close()
+
+
+def test_a_virtual_ride_deleted_by_hand_is_not_offered_again(tmp_path):
+    r, i, st = setup(tmp_path)
+    merge_activity("i100", i, st, apply=True)
+    i.deleted.append("i200")                                             # gone in Intervals meanwhile
+    assert vmerge.delete_merged_partner("i100", i, st, apply=True) == "gone already"
+    assert vmerge.undeleted(st) == [] and not vmerge.deleted_partner(st, "i200")
+    st.close()
+
+
+def test_a_range_by_hand_plans_and_deletes_the_virtual_rides_of_earlier_merges(tmp_path):
+    r = Ride()
+    i, st = Counting(r), Store(tmp_path)
+    vmerge.merge_pass(on(), i, st, None, None, apply=True, metrics={})
+    m: dict = {}
+    vmerge.merge_pass(on(virtual_merge_delete=True), i, st, None, None, apply=False, metrics=m, delete_merged=True)
+    assert m == {"vmerge_already_merged": 1, "vmerge_delete_planned": 1} and i.deleted == []
+    m = {}
+    vmerge.merge_pass(on(virtual_merge_delete=True), i, st, None, None, apply=True, metrics=m, delete_merged=True)
+    assert m == {"vmerge_already_merged": 1, "vmerge_deleted": 1} and i.deleted == ["i200"]
     st.close()
 
 
@@ -623,3 +684,24 @@ def test_the_command_plans_merges_forgets_and_does_ranges_without_garmin(tmp_pat
     assert "not recorded on a Garmin device" in json.loads(capsys.readouterr().out)["reason"]
     assert cli.main(["merge-virtual"]) == 1 and cli.main(["merge-virtual", "i100", "--from", "2026-05-27"]) == 1
     assert cli.main(["merge-virtual", "--from", "2026-05-27", "--forget"]) == 1
+
+
+def test_the_command_deletes_the_virtual_ride_of_an_earlier_merge_only_with_delete(tmp_path, monkeypatch, capsys):
+    import json
+
+    from garmin_intervals_bridge import cli
+    i = Intervals(Ride(clock=4))
+    monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GARMIN_TOKEN_DIR", str(tmp_path / "tokens"))
+    monkeypatch.setenv("INTERVALS_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("BRIDGE_TIMEZONE", "Europe/Vienna")
+    monkeypatch.setattr(cli, "IntervalsClient", lambda *a, **k: i)
+    assert cli.main(["merge-virtual", "i100", "--apply"]) == 0
+    capsys.readouterr()
+    monkeypatch.setenv("BRIDGE_VIRTUAL_MERGE_DELETE", "true")                  # the box, ticked later
+    assert cli.main(["merge-virtual", "i100", "--apply"]) == 0
+    assert "delete" not in json.loads(capsys.readouterr().out) and i.deleted == []
+    assert cli.main(["merge-virtual", "i100", "--delete"]) == 0
+    assert json.loads(capsys.readouterr().out)["delete"] == "planned" and i.deleted == []
+    assert cli.main(["merge-virtual", "i100", "--delete", "--apply"]) == 0
+    assert json.loads(capsys.readouterr().out)["delete"] == "deleted" and i.deleted == ["i200"]

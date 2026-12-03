@@ -47,6 +47,10 @@ changed – nothing is merged into a new file – so Intervals' *Reprocess file*
   Intervals lists the route on the Garmin activity, never a ride with comments, and a planned
   workout the virtual ride was paired with is paired with the Garmin activity first. Its name,
   notes and RPE are not carried over. A delete that fails is tried again on the next run.
+  Deleting applies to merges from the moment it is switched on – ticking the box never deletes
+  what was merged before. Those virtual rides the *Settings* page lists, with a button that
+  deletes them (the same checks); or `merge-virtual <id> --delete --apply`, and for a range
+  `merge-virtual --from <date> --delete` (dry run first).
 
 On the web page: *Settings*, the three boxes under *Virtual rides*. In the setup the bridge asks
 once you have virtual rides in the last 90 days.
@@ -59,9 +63,11 @@ garmin-intervals-bridge merge-virtual <id> --apply
 garmin-intervals-bridge merge-virtual <id> --with <virtual ride> --offset 4 --apply  # no search, no alignment
 garmin-intervals-bridge merge-virtual --from 2026-10-01 --apply                       # every pair since then
 garmin-intervals-bridge merge-virtual <id> --forget                                   # leave it alone from now on
+garmin-intervals-bridge merge-virtual --from 2026-10-01 --delete                      # the virtual rides of earlier merges: dry run
 ```
 
-`--trainer-power` and `--delete` add the options for that run. Works without `BRIDGE_VIRTUAL_MERGE`,
+`--trainer-power` and `--delete` add the options for that run; `--delete` given here also deletes
+the virtual ride of an activity merged while deleting was off. Works without `BRIDGE_VIRTUAL_MERGE`,
 next to a running bridge, and needs no Garmin sign-in.
 
 ## What it costs

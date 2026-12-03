@@ -210,7 +210,7 @@ run is exactly what `--apply` would send.
 | `probe [--activity-id]` | Download and archive one original FIT. |
 | `gap --activity-id` | Original vs. the copy Intervals holds; lists everything only the original carries. |
 | `compare-fit A B` | Same comparison for two local files (e.g. against a manual browser export). |
-| `merge-virtual <id or link> [--with ID] [--offset S] [--apply]` | The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session; `--from DATE` for every pair since then, `--forget` after undoing it. See [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md). |
+| `merge-virtual <id or link> [--with ID] [--offset S] [--apply]` | The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session; `--from DATE` for every pair since then, `--delete` also for earlier merges, `--forget` after undoing it. See [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md). |
 | `enrich <id or link> [--apply]` | One activity again, compared with what Intervals holds now – after Intervals' *Reprocess file*, or a new custom field or stream. Works next to a running bridge; `--activity-id <garmin id>` instead names the Garmin side. |
 | `watch [--apply]` | Poll Intervals once (~450 bytes); enrich activities seen for the first time. |
 | `sync [--scope all\|activities\|wellness] [--mode enrich\|upload] [--apply]` | Scheduled run over the last days. |
@@ -295,8 +295,8 @@ unless you `merge-virtual <id> --forget`). Only for a Garmin ride without a GPS 
 one virtual ride covering it, lined up on power, cadence or heart rate – a drifting head-unit
 clock does not matter. Optionally the trainer's power as the stream *Trainer power*
 (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), and the virtual ride deleted afterwards so its load is
-not counted twice (`BRIDGE_VIRTUAL_MERGE_DELETE`, never one with comments). Details:
-[docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+not counted twice (`BRIDGE_VIRTUAL_MERGE_DELETE`, never one with comments; for merges from then on –
+those before, *Settings* lists with a button). Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
 
 ## Wellness
 
