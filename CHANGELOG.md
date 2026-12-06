@@ -18,9 +18,22 @@
   before stay until you ask: *Settings* lists them with a button (thanks MedTechCD for the first test), or
   `merge-virtual … --delete`. On the web page under *Settings*; by hand and for the past: `merge-virtual`.
   Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+- **The virtual ride's name and laps** (both off by default): `BRIDGE_VIRTUAL_MERGE_NAME` gives the Garmin
+  activity the virtual ride's name instead of Garmin's "Indoor Cycling" (asked for by Maryka_Sennema);
+  `BRIDGE_VIRTUAL_MERGE_LAPS` makes the virtual ride's laps – a workout player marks every step – the Garmin
+  activity's intervals, shifted by the same clock offset, never over intervals you edited (asked for by
+  MedTechCD).
+- **Garmin rides deleted in favour of the virtual ride come back** (thanks Maryka_Sennema): *Actions → The past
+  → Indoor Garmin rides next to a virtual ride*, or `backfill --scope activities --virtual-rides --from …`,
+  uploads each indoor Garmin ride a virtual ride in Intervals covers and Intervals does not have, and merges
+  the virtual ride into it. Nothing else is uploaded.
 
 ### Fixed
 
+- **Upload mode and the merge**: a virtual ride that reached Intervals before the Garmin ride counted as a
+  copy of it, so the Garmin ride was never uploaded and nothing was merged. With the merge switched on, a
+  virtual ride beside an indoor Garmin ride no longer stops its upload; everything else that starts within
+  three minutes still does.
 - **`merge-virtual` takes the Garmin Connect link** (thanks MedTechCD): the activity summary in Intervals links
   to Garmin Connect, and that link was refused. The bridge now finds the Intervals activity that came from it;
   the other commands say it is the Garmin link and ask for the Intervals one.

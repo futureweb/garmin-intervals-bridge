@@ -40,6 +40,14 @@ configuration:
   virtual_merge_trainer_power:
     name: … and the trainer's power as a stream
     description: The virtual ride's power as the stream "Trainer power", next to your power meter's (created once).
+  virtual_merge_name:
+    name: … and the virtual ride's name
+    description: The Garmin activity takes the virtual ride's name instead of Garmin's ("Indoor Cycling").
+  virtual_merge_laps:
+    name: … and the virtual ride's laps as intervals
+    description: >-
+      A workout player marks every step with a lap; those laps become the Garmin activity's intervals. Never over
+      intervals you edited.
   virtual_merge_delete:
     name: … and delete the virtual ride afterwards
     description: >-

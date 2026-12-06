@@ -571,8 +571,21 @@ def _complete_archive(gid: str, activity: dict, garmin: Any, store: Store, metri
     return state
 
 
+def _beside_virtual(activity: dict, remote: list[dict]) -> bool:
+    """An indoor Garmin ride with a virtual ride in Intervals covering it: the merge's other half."""
+    if not vmerge.indoor_garmin_ride(activity):
+        return False
+    start = _time(activity.get("startTimeGMT"), garmin_gmt=True)
+    seconds = activity.get("elapsedDuration") or activity.get("duration")
+    if start is None or not isinstance(seconds, (int, float)) or seconds <= 0:
+        return False
+    base = {"start_date": start.isoformat(), "elapsed_time": seconds}
+    return any(vmerge.virtual_ride(x) and vmerge.overlap(base, x) >= vmerge.MIN_OVERLAP for x in remote)
+
+
 def _sync_one_activity(activity: dict, gid: str, garmin: Any, intervals: Any, store: Store,
-                       remote: list[dict], metrics: dict, *, apply: bool, allow_upload: bool) -> None:
+                       remote: list[dict], metrics: dict, *, apply: bool, allow_upload: bool,
+                       virtual_merge: bool = False) -> None:
     path = store.fit_path(gid)
     if not path.is_file():
         fit = garmin.original_fit(gid)
@@ -596,8 +609,13 @@ def _sync_one_activity(activity: dict, gid: str, garmin: Any, intervals: Any, st
         log.info("FIT %s: its route went into %s (virtual merge) and it was deleted; not uploaded", gid,
                  vmerge.merged_into(store, known))
         return
-    # Always re-evaluate remote existence; old manual imports need preservation.
-    duplicate = activity_match(activity, remote)
+    # Always re-evaluate remote existence; old manual imports need preservation. With the virtual
+    # merge on, a virtual ride beside an indoor Garmin ride is the other half, not a copy.
+    candidates = vmerge.upload_blockers(activity, remote) if virtual_merge else remote
+    duplicate = activity_match(activity, candidates)
+    if duplicate is None and len(candidates) < len(remote) and activity_match(activity, remote) is not None:
+        log.info("FIT %s: the ride beside it in Intervals is a virtual ride, not a copy – it goes in for the merge",
+                 gid)
     if duplicate is not None:
         store.record_activity(gid, "remote_exists", digest, str(duplicate.get("id") or ""))
         metrics["remote_exists"] += 1
@@ -610,7 +628,7 @@ def _sync_one_activity(activity: dict, gid: str, garmin: Any, intervals: Any, st
         return
     # Query Intervals again immediately before upload for race protection.
     nearby = intervals.nearby_activities(_garmin_day(activity))
-    duplicate = activity_match(activity, nearby)
+    duplicate = activity_match(activity, vmerge.upload_blockers(activity, nearby) if virtual_merge else nearby)
     if duplicate is not None:
         store.record_activity(gid, "remote_exists", digest, str(duplicate.get("id") or ""))
         metrics["remote_exists"] += 1
@@ -686,10 +704,12 @@ def caught_up(store: Store, scope: str) -> None:
 def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Store,
                     *, apply: bool, allow_upload: bool, activity_days: int | None = None,
                     today: date | None = None, date_range: tuple[date, date] | None = None,
-                    pause_seconds: float = 0.0, catch_up: bool = False) -> dict:
+                    pause_seconds: float = 0.0, catch_up: bool = False, virtual_only: bool = False) -> dict:
     """Upload mode: every Garmin activity Intervals does not have is uploaded as the athlete's
     own file. `date_range` replaces the lookback for a backfill; `pause_seconds` paces it.
-    `catch_up` (the scheduled full runs): after a pause, back to the bridge's last run."""
+    `catch_up` (the scheduled full runs): after a pause, back to the bridge's last run.
+    `virtual_only` (a backfill for the merge): only the indoor Garmin rides a virtual ride in
+    Intervals covers – those deleted in favour of the virtual ride come back and are merged."""
     store.retry_after_update()
     if not date_range:
         resume_direct_archives(garmin, store)
@@ -706,6 +726,7 @@ def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Stor
     metrics = {"seen": 0, "downloaded": 0, "remote_exists": 0, "uploaded": 0, "pending": 0,
                "would_upload": 0, "skipped": 0, "deferred": 0, "failed": 0,
                "archived": 0, "archive_pending": 0, "archive_failed": 0}
+    merge_on = bool(getattr(settings, "virtual_merge", False)) or virtual_only
     # Never rely solely on the hash of partner-filtered and original FIT files.
     remote = intervals.activities(start - timedelta(days=1), current + timedelta(days=1))
     for activity in sorted(activities, key=lambda a: str(a.get("startTimeGMT") or "")):
@@ -727,12 +748,15 @@ def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Stor
         if store.is_deferred(gid):
             metrics["deferred"] += 1
             continue
+        if virtual_only and not _beside_virtual(activity, remote):
+            metrics["not_beside_virtual"] = metrics.get("not_beside_virtual", 0) + 1
+            continue
         # One broken activity must never stop the others. Errors are recorded
         # per activity with backoff; only a Garmin-wide block aborts the run.
         try:
             before = metrics["downloaded"] + metrics["uploaded"] + metrics["would_upload"]
             _sync_one_activity(activity, gid, garmin, intervals, store, remote, metrics,
-                               apply=apply, allow_upload=allow_upload)
+                               apply=apply, allow_upload=allow_upload, virtual_merge=merge_on)
             asked = _complete_archive(gid, activity, garmin, store, metrics) != "on_disk"
             _complete_intake(gid, activity, store.activity_intervals_id(gid), garmin, intervals, store, metrics,
                              apply=apply)
@@ -760,7 +784,7 @@ def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Stor
             if attempts is not None:
                 log.warning("Activity %s failed with %s (attempt %d); retrying later with backoff",
                             gid, _error_name(exc), attempts)
-    if not date_range and (metrics["uploaded"] or catch_up):
+    if metrics["uploaded"] or (catch_up and not date_range):     # a backfill merges what it brought too
         vmerge.merge_pass(settings, intervals, store, start - timedelta(days=1), current + timedelta(days=1),
                           apply=apply, metrics=metrics)
     if catch_up and not date_range and not metrics["failed"]:

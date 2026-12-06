@@ -785,6 +785,8 @@ class UI:
                     ("Merge virtual rides into the Garmin ride",
                      ", ".join([str(settings.virtual_merge)]
                                + (["TrainerPower"] if settings.virtual_merge_trainer_power else [])
+                               + (["its name"] if settings.virtual_merge_name else [])
+                               + (["its laps"] if settings.virtual_merge_laps else [])
                                + (["the virtual ride deleted"] if settings.virtual_merge_delete else []))),
                     ("New activities", self._schedule(settings)),
                     ("Alerts", ", ".join(alerts.channels(settings)) or "none (BRIDGE_ALERT_EMAIL, BRIDGE_NTFY_URL)")]
@@ -820,6 +822,11 @@ class UI:
                  + box("virtual_merge_trainer_power", "… and the virtual ride's power as the stream TrainerPower, "
                                                       "next to your power meter's (creates that field)",
                        settings.virtual_merge_trainer_power)
+                 + box("virtual_merge_name", "… and the virtual ride's name instead of Garmin's (\"Indoor Cycling\")",
+                       settings.virtual_merge_name)
+                 + box("virtual_merge_laps", "… and the virtual ride's laps as the intervals (a workout player marks "
+                                             "every step; never over intervals you edited)",
+                       settings.virtual_merge_laps)
                  + box("virtual_merge_delete", "… and delete the virtual ride once its route is in, else Intervals "
                                                "counts the session's load twice (never one with comments; from the "
                                                "next merge on)",
@@ -995,6 +1002,8 @@ class UI:
                           ("update_check", "BRIDGE_UPDATE_CHECK"), ("intervals_notes", "BRIDGE_INTERVALS_NOTES"),
                           ("swap", "BRIDGE_SWAP"), ("virtual_merge", "BRIDGE_VIRTUAL_MERGE"),
                           ("virtual_merge_trainer_power", "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER"),
+                          ("virtual_merge_name", "BRIDGE_VIRTUAL_MERGE_NAME"),
+                          ("virtual_merge_laps", "BRIDGE_VIRTUAL_MERGE_LAPS"),
                           ("virtual_merge_delete", "BRIDGE_VIRTUAL_MERGE_DELETE")):
             values[name] = "true" if form.get(key) == "1" else "false"
         values["BRIDGE_SWAP_METHOD"] = "upload" if form.get("swap_method") == "upload" else "replace"
@@ -1181,9 +1190,13 @@ class UI:
             done = (f'<p class="{"ok" if ok else "bad"}"><b>{"Done" if ok else "Stopped"}:</b> {esc(job["label"])} '
                     f'({ended}; details in the <a href="/log">Log</a>).</p>')
         today = date.today().isoformat()
+        virtual = ('<option value="virtual">Indoor Garmin rides next to a virtual ride: back into Intervals and '
+                   'merged (those deleted in favour of the Zwift/MyWhoosh ride)</option>'
+                   if self.settings().virtual_merge else "")
         form = self.form(session, "/actions/backfill", (
             '<label>What <select name="scope"><option value="activities">Activities</option>'
-            '<option value="wellness">Wellness</option>'
+            + virtual
+            + '<option value="wellness">Wellness</option>'
             '<option value="archive">Wellness from the archive: fields an update added, no Garmin request</option>'
             '<option value="hrvtrend">Training advice: HRV trend (with the comparison to ImReady4)</option>'
             '<option value="imready4">Training advice: ImReady4</option>'
@@ -1200,7 +1213,9 @@ class UI:
     def _backfill_request(self, form: dict) -> tuple[dict | None, str]:
         """The request from the form, checked; (None, why) when it does not make sense."""
         scope = form.get("scope", "")
-        if scope not in ("activities", "wellness", "archive", "balance", *ADVICE_SCOPES):
+        if scope == "virtual" and not self.settings().virtual_merge:
+            return None, "Switch on the virtual-ride merge under Settings first."
+        if scope not in ("activities", "virtual", "wellness", "archive", "balance", *ADVICE_SCOPES):
             return None, "Choose activities, wellness, a training advice or the energy balance."
         try:
             start = date.fromisoformat(form.get("start", ""))
@@ -1229,6 +1244,12 @@ class UI:
             plan = (f"Wellness for {days} days ({request['start']} to {request['end']}) from what the bridge has "
                     "archived – no Garmin request: the empty fields get Garmin's values, including fields an update "
                     "added for days read before. Days not in the archive are left as they are.")
+        elif request["scope"] == "virtual":
+            plan = (f"Indoor Garmin rides from {request['start']} to {request['end']} that have a Zwift/MyWhoosh/"
+                    "Rouvy … ride beside them in Intervals but are not in Intervals themselves: each original goes "
+                    "in as your own upload (downloaded from Garmin when the bridge does not keep it, two seconds "
+                    "apart), then the virtual ride's route is merged into it – with the options ticked under "
+                    "Settings (name, laps, deleting the virtual ride). Nothing else is uploaded.")
         elif request["scope"] == "wellness":
             plan = (f"Wellness for {days} days ({request['start']} to {request['end']}): about 15 Garmin requests "
                     f"per day, two seconds apart – roughly {max(1, round(days * 10 / 60))} minutes. Days the bridge "
@@ -1316,11 +1337,15 @@ class UI:
                 cmd.append("--from-archive")
             if request["scope"] == "activities" and self.settings().mode == "upload":
                 cmd += ["--mode", "upload"]
+            if request["scope"] == "virtual":
+                cmd[cmd.index("virtual")] = "activities"
+                cmd.append("--virtual-rides")
             if request["swap"]:
                 cmd.append("--swap")
             name = (ADVICE_SCOPES[request["scope"]][0] if request["scope"] in ADVICE_SCOPES
                     else "energy balance" if request["scope"] == "balance"
-                    else "wellness from the archive" if request["scope"] == "archive" else request["scope"])
+                    else "wellness from the archive" if request["scope"] == "archive"
+                    else "Garmin rides next to virtual rides" if request["scope"] == "virtual" else request["scope"])
             label = f"{name} {request['start']} to {request['end']}" + (" with swap" if request["swap"] else "")
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,

@@ -167,6 +167,11 @@ class IntervalsClient:
     def update_activity(self, activity_id: str, fields: dict) -> Any:
         return self._api("PUT", f"/activity/{_activity_id(activity_id)}", json=fields)
 
+    def put_intervals(self, activity_id: str, intervals: list[dict]) -> Any:
+        """PUT /activity/{id}/intervals: the activity's intervals replaced by these (start_index,
+        end_index exclusive, type); Intervals computes their values."""
+        return self._api("PUT", f"/activity/{_activity_id(activity_id)}/intervals", json=intervals)
+
     def set_activity_gear(self, activity_id: str, gear_id: str) -> Any:
         return self.update_activity(activity_id, {"gear": {"id": gear_id}})
 

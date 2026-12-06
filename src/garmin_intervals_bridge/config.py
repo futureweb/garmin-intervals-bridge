@@ -267,6 +267,7 @@ OPTIONS = {"garmin_source": "GARMIN_SOURCE", "garmin_personal_api_key": "GARMIN_
            "virtual_merge": "BRIDGE_VIRTUAL_MERGE",
            "virtual_merge_trainer_power": "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER",
            "virtual_merge_delete": "BRIDGE_VIRTUAL_MERGE_DELETE",
+           "virtual_merge_name": "BRIDGE_VIRTUAL_MERGE_NAME", "virtual_merge_laps": "BRIDGE_VIRTUAL_MERGE_LAPS",
            "poll_hours": "BRIDGE_POLL_HOURS", "poll_seconds": "BRIDGE_POLL_SECONDS",
            "backup_hours": "BRIDGE_BACKUP_HOURS", "poll_quiet_seconds": "BRIDGE_POLL_QUIET_SECONDS",
            "poll_mode": "BRIDGE_POLL_MODE", "blood_pressure": "BRIDGE_BLOOD_PRESSURE"}
@@ -380,6 +381,8 @@ class Settings:
     virtual_merge: bool = False                 # a virtual ride's route into the Garmin recording (vmerge.py)
     virtual_merge_trainer_power: bool = False   # ... and its power as the custom stream TrainerPower
     virtual_merge_delete: bool = False          # ... and the virtual ride deleted once its route is in
+    virtual_merge_name: bool = False            # ... and its name on the Garmin activity
+    virtual_merge_laps: bool = False            # ... and its laps as the Garmin activity's intervals
     poll_seconds: int | None = None
     poll_hours: tuple = ()
     poll_quiet_seconds: int | None = None
@@ -458,6 +461,8 @@ class Settings:
             virtual_merge=_flag("BRIDGE_VIRTUAL_MERGE"),
             virtual_merge_trainer_power=_flag("BRIDGE_VIRTUAL_MERGE_TRAINER_POWER"),
             virtual_merge_delete=_flag("BRIDGE_VIRTUAL_MERGE_DELETE"),
+            virtual_merge_name=_flag("BRIDGE_VIRTUAL_MERGE_NAME"),
+            virtual_merge_laps=_flag("BRIDGE_VIRTUAL_MERGE_LAPS"),
         )
 
     def ensure_data_dir(self) -> None:

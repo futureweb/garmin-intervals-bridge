@@ -1,5 +1,5 @@
 name: Garmin Intervals Bridge
-version: "0.13.0b2"
+version: "0.13.0b3"
 slug: garmin_intervals_bridge
 description: Your complete Garmin data in Intervals.icu – or a backup of it, kept in Home Assistant
 url: https://github.com/futureweb/garmin-intervals-bridge
@@ -40,6 +40,8 @@ schema:
   virtual_merge: bool
   virtual_merge_trainer_power: bool?
   virtual_merge_delete: bool?
+  virtual_merge_name: bool?
+  virtual_merge_laps: bool?
   imready4: bool
   hrvtrend: bool
   intervals_notes: bool

@@ -12,8 +12,9 @@ two recordings are lined up on a signal both carry (power, else cadence, else he
 on the clocks alone: a head unit kept indoors for weeks drifts by seconds.
 
 Optional, each behind its own setting: the virtual ride's power as the custom stream TrainerPower
-(power meter against trainer), and deleting the virtual ride once its route is on the Garmin
-activity – otherwise Intervals counts the session's load twice.
+(power meter against trainer), its name, its laps as the Garmin activity's intervals (a workout
+player marks every step), and deleting the virtual ride once its route is on the Garmin activity –
+otherwise Intervals counts the session's load twice.
 """
 from __future__ import annotations
 
@@ -36,7 +37,7 @@ log = logging.getLogger(__name__)
 
 RIDE_TYPES = ("Ride", "VirtualRide")
 # what the activity list has to carry for the pairing (a poll asks for less)
-LIST_FIELDS = ["id", "start_date", "elapsed_time", "moving_time", "type", "source", "device_name",
+LIST_FIELDS = ["id", "name", "start_date", "elapsed_time", "moving_time", "type", "source", "device_name",
                "stream_types", "external_id"]
 BASE_STREAMS = ["time", "watts", "cadence", "heartrate"]
 PARTNER_STREAMS = ["time", "watts", "cadence", "heartrate", "distance", "velocity_smooth", "altitude", "latlng"]
@@ -53,6 +54,8 @@ PEAK_RATIO = 2.0           # ... must miss a perfect match at least this many ti
                            # peak (heart rate: r 0.999 at the right second, 0.986 twelve seconds off) still counts
 MIN_COVERAGE = 0.8         # Garmin time points the virtual ride covers after the alignment
 GAP_SECONDS = 5            # a virtual sample further away than this: no speed there
+LAP_EDGE = 10              # a first/last lap this close to the Garmin recording's start/end is stretched to it
+REST_LAPS = ("rest", "recovery", "warmup", "cooldown")     # a lap's FIT intensity that is never work
 
 STATE_KEY = "vmerge:"              # + Garmin activity's Intervals id: what was merged into it
 PARTNER_KEY = "vmerge-partner:"    # + virtual ride's Intervals id: the Garmin activity it went into
@@ -69,16 +72,18 @@ class Track:
     ts: list[float] = field(default_factory=list)
     series: dict[str, list] = field(default_factory=dict)
     origin: str = ""
+    laps: list = field(default_factory=list)       # [start, end, FIT intensity] on absolute time
 
     def has(self, key: str) -> bool:
         return any(isinstance(v, (int, float)) for v in self.series.get(key) or [])
 
     def to_json(self) -> dict:
-        return {"ts": self.ts, "series": self.series, "origin": self.origin}
+        return {"ts": self.ts, "series": self.series, "origin": self.origin, "laps": self.laps}
 
     @classmethod
     def from_json(cls, obj: dict) -> Track:
-        return cls(list(obj.get("ts") or []), dict(obj.get("series") or {}), str(obj.get("origin") or ""))
+        return cls(list(obj.get("ts") or []), dict(obj.get("series") or {}), str(obj.get("origin") or ""),
+                   [list(lap) for lap in obj.get("laps") or [] if isinstance(lap, list) and len(lap) == 3])
 
 
 # ---------------------------------------------------------------------------
@@ -118,6 +123,33 @@ def overlap(base: dict, other: dict) -> float:
         return 0.0
     shared = (min(a[1], b[1]) - max(a[0], b[0])).total_seconds()
     return max(0.0, shared) / max(1.0, (a[1] - a[0]).total_seconds())
+
+
+def virtual_ride(item: Any) -> bool:
+    """A ride with a route from a device that is not Garmin's, not through Strava: a virtual ride the
+    merge can take the route from."""
+    return (isinstance(item, dict) and item.get("type") in RIDE_TYPES and bool(item.get("device_name"))
+            and not garmin_device(item.get("device_name")) and "latlng" in (item.get("stream_types") or [])
+            and str(item.get("source") or "").upper() != "STRAVA")
+
+
+def indoor_garmin_ride(summary: dict) -> bool:
+    """A Garmin Connect activity (its list entry) that is a ride without a GPS track: the half of a
+    trainer session the merge writes the route into."""
+    kind = summary.get("activityType") or summary.get("activityTypeDTO") or {}
+    key = str(kind.get("typeKey") or "").lower() if isinstance(kind, dict) else ""
+    ride = "cycling" in key or "biking" in key or key == "virtual_ride"
+    return ride and summary.get("hasPolyline") is not True and summary.get("startLatitude") is None
+
+
+def upload_blockers(summary: dict, remote: list[dict]) -> list[dict]:
+    """The Intervals activities that may be a copy of this Garmin activity (upload mode uploads nothing
+    with one of them nearby). With the merge on, a virtual ride beside an indoor Garmin ride is the
+    other half of the session, not a copy: without the Garmin ride in Intervals there is nothing to
+    merge into."""
+    if not indoor_garmin_ride(summary):
+        return remote
+    return [x for x in remote if not virtual_ride(x)]
 
 
 def find_partner(base: dict, listed: list[dict]) -> tuple[dict | None, str]:
@@ -186,7 +218,26 @@ def track_from_fit(messages: dict[str, list[dict]], origin: str = "garmin origin
         if key in ("lat", "lng"):
             values = [round(v * SEMICIRCLES, 7) if v is not None else None for v in values]
         track.series[key] = values
+    track.laps = laps_from_fit(messages)
     return track
+
+
+def laps_from_fit(messages: dict[str, list[dict]]) -> list[list]:
+    """The lap messages of a FIT file on absolute time, `[start, end, intensity]`: each lap up to the
+    next one's start (a workout player leaves a second between them), the last to its own end."""
+    laps = []
+    for lap in messages.get("lap", []):
+        start, length = lap.get("start_time"), lap.get("total_elapsed_time")
+        if not isinstance(start, (int, float)):
+            continue
+        end = start + length if isinstance(length, (int, float)) and length > 0 else lap.get("timestamp")
+        if isinstance(end, (int, float)) and end > start:
+            laps.append([float(start) + FIT_EPOCH, float(end) + FIT_EPOCH, str(lap.get("intensity") or "")])
+    laps.sort(key=lambda lap: lap[0])
+    for this, following in zip(laps, laps[1:]):
+        if following[0] > this[0]:
+            this[1] = following[0]
+    return laps
 
 
 # ---------------------------------------------------------------------------
@@ -305,6 +356,64 @@ def build_streams(base_time: list, base_start: float, partner: Track, offset: in
                              "coverage": round(covered / points, 3) if points else 0.0}
 
 
+def work_threshold(base: dict) -> float | None:
+    """Watts from which a lap counts as work: where the athlete's zone 3 begins (Intervals' power
+    zones, in % of FTP), else 76 % of FTP; None without an FTP."""
+    ftp = base.get("icu_ftp")
+    if not isinstance(ftp, (int, float)) or ftp <= 0:
+        return None
+    zones = base.get("icu_power_zones")
+    top_of_z2 = zones[1] if isinstance(zones, list) and len(zones) > 2 and isinstance(zones[1], (int, float)) else 75
+    return ftp * top_of_z2 / 100
+
+
+def build_intervals(laps: list, base_time: list, base_start: float, offset: int, *, watts: list | None = None,
+                    threshold: float | None = None) -> list[dict]:
+    """The virtual ride's laps as intervals of the Garmin activity: `start_index`/`end_index` (end
+    exclusive) on its streams, shifted by the clock offset. A lap counts as work unless the workout
+    player marked it as rest, warm-up or cool-down, or – with an FTP – its average power (the power
+    meter's, on the Garmin activity) stays below zone 3. Fewer than two laps: nothing (one lap is the
+    whole ride)."""
+    n = len(base_time)
+    times, last = [], float("-inf")
+    for t in base_time:
+        last = float(t) if isinstance(t, (int, float)) else last
+        times.append(last)
+    spans: list[list] = []
+    for k, (start, end, intensity) in enumerate(laps):
+        a = bisect.bisect_left(times, start - offset - base_start)
+        if k < len(laps) - 1:
+            b = bisect.bisect_left(times, end - offset - base_start)
+        else:
+            b = bisect.bisect_right(times, end - offset - base_start)
+        a, b = max(0, min(a, n)), max(0, min(b, n))
+        if b > a:
+            spans.append([a, b, intensity])
+    if len(spans) < 2:
+        return []
+    if spans[0][0] > 0:                    # the Garmin recording started before the virtual ride
+        if spans[0][0] <= LAP_EDGE:
+            spans[0][0] = 0
+        else:
+            spans.insert(0, [0, spans[0][0], ""])
+    if spans[-1][1] < n:                   # ... or ended after it
+        if n - spans[-1][1] <= LAP_EDGE:
+            spans[-1][1] = n
+        else:
+            spans.append([spans[-1][1], n, ""])
+    out = []
+    for a, b, intensity in spans:
+        kind = "WORK"
+        if intensity in REST_LAPS:
+            kind = "RECOVERY"
+        elif threshold and watts:
+            values = [w for w in watts[a:b] if isinstance(w, (int, float))]
+            if values and sum(values) / len(values) < threshold:
+                kind = "RECOVERY"
+        out.append({"start_index": a, "end_index": b, "type": kind})
+    return out
+
+
 # ---------------------------------------------------------------------------
 # The bridge's own bookkeeping
 # ---------------------------------------------------------------------------
@@ -367,9 +476,24 @@ def forget(store: Any, base_id: str) -> dict | None:
 # One Garmin activity, end to end
 # ---------------------------------------------------------------------------
 
-def _partner_track(partner: dict, intervals: Any, store: Any) -> Track:
+def file_laps(intervals: Any, partner_id: str) -> list:
+    """The laps of the virtual ride from the file Intervals keeps of it (one request); none when that
+    is not a FIT file or cannot be read."""
+    try:
+        data = intervals.activity_file(partner_id)
+        if data[:2] == b"\x1f\x8b":
+            data = gzip.decompress(data)
+        return laps_from_fit(decode_fit(data)[0])
+    except Exception as exc:
+        if rate_limited(exc) is not None:
+            raise
+        log.info("Virtual merge: no laps from %s's file (%s)", partner_id, type(exc).__name__)
+        return []
+
+
+def _partner_track(partner: dict, intervals: Any, store: Any, *, laps: bool = False) -> Track:
     """The virtual ride: from its Garmin original when it came through Garmin and the bridge keeps
-    that file, otherwise from Intervals' streams."""
+    that file, otherwise from Intervals' streams (and, for `laps`, the laps from its file)."""
     from .enrich import garmin_id_from
     pid = str(partner["id"])
     gid = store.garmin_id_for(pid) or garmin_id_from(partner.get("external_id"))
@@ -385,7 +509,39 @@ def _partner_track(partner: dict, intervals: Any, store: Any) -> Track:
     start = parse_utc(partner.get("start_date"))
     if start is None:
         raise ValueError(f"virtual ride {pid} has no start")
-    return track_from_streams(intervals.streams(pid, PARTNER_STREAMS), start)
+    track = track_from_streams(intervals.streams(pid, PARTNER_STREAMS), start)
+    if laps:
+        track.laps = file_laps(intervals, pid)
+    return track
+
+
+def _write_name(base_id: str, base: dict, partner: dict, intervals: Any) -> str | None:
+    """The virtual ride's name on the Garmin activity; None when there is none to give or it has it."""
+    name = str(partner.get("name") or "").strip()
+    if not name or name == str(base.get("name") or "").strip():
+        return None
+    try:
+        intervals.update_activity(base_id, {"name": name})
+    except Exception as exc:
+        if rate_limited(exc) is not None:
+            raise
+        log.warning("Virtual merge into %s: the name not written (%s)", base_id, type(exc).__name__)
+        return f"failed: {type(exc).__name__}"
+    return name
+
+
+def _write_laps(base_id: str, base: dict, built: list[dict], intervals: Any) -> str:
+    """The laps as the Garmin activity's intervals – never over intervals edited by hand."""
+    if base.get("icu_intervals_edited"):
+        return "kept: its intervals were edited"
+    try:
+        intervals.put_intervals(base_id, built)
+    except Exception as exc:
+        if rate_limited(exc) is not None:
+            raise
+        log.warning("Virtual merge into %s: laps not written (%s)", base_id, type(exc).__name__)
+        return f"failed: {type(exc).__name__}"
+    return f"{len(built)} intervals"
 
 
 def _base_axis(base: dict, intervals: Any, base_id: str) -> tuple[list, float, Track]:
@@ -437,7 +593,8 @@ def _exists(intervals: Any, activity_id: str) -> bool:
 
 def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, listed: list[dict] | None = None,
                    partner_id: str | None = None, offset: int | None = None, trainer_power: bool = False,
-                   delete_partner: bool = False, delete_merged: bool = False, recheck: bool = False) -> dict:
+                   delete_partner: bool = False, delete_merged: bool = False, recheck: bool = False,
+                   name: bool = False, laps: bool = False) -> dict:
     """Merge the virtual ride recorded alongside into this Garmin activity (dry run unless `apply`).
 
     Outcomes:
@@ -452,7 +609,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
       reapplied       written again after Intervals rebuilt the streams ("Reprocess file")
     `partner_id` names the virtual ride (no search), `offset` the clock difference (no alignment).
     `delete_merged` (only by hand: `merge-virtual … --delete`): an activity merged while deleting was
-    off has its virtual ride deleted now – `delete` says how that went.
+    off has its virtual ride deleted now – `delete` says how that went. `name` gives the Garmin
+    activity the virtual ride's name, `laps` its laps as intervals (both with the first merge).
     """
     base_id = _checked(base_id)
     base = intervals.activity(base_id)
@@ -467,7 +625,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
             if delete_merged and _undeleted(state):
                 out["delete"] = delete_merged_partner(base_id, intervals, store, apply=apply)
             return out
-        return _reapply(base_id, base, state, intervals, store, apply=apply, trainer_power=trainer_power)
+        return _reapply(base_id, base, state, intervals, store, apply=apply, trainer_power=trainer_power,
+                        laps=laps)
 
     if partner_id is not None:
         partner_id = _checked(partner_id)
@@ -498,7 +657,7 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
         return {**plan, "outcome": "no_partner", "partner": partner_id,
                 "reason": f"{partner_id} went into {owner} already"}
 
-    track = _partner_track(partner, intervals, store)
+    track = _partner_track(partner, intervals, store, laps=laps)
     base_time, base_start, base_track = _base_axis(base, intervals, base_id)
     plan.update(partner=partner_id, partner_device=partner.get("device_name"), read_from=track.origin)
     if offset is None:
@@ -515,16 +674,34 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
     if stats["coverage"] < MIN_COVERAGE:
         return {**plan, "outcome": "short_overlap"}
     plan["streams"] = [s["type"] for s in builtin + custom]
+    built = (build_intervals(track.laps, base_time, base_start, plan["offset"], watts=base_track.series.get("watts"),
+                             threshold=work_threshold(base)) if laps else [])
+    if laps:
+        plan["laps"] = len(built) if built else "none: fewer than two laps"
+    new_name = str(partner.get("name") or "").strip() if name else ""
     if not apply:
         plan["outcome"] = "planned"
+        if new_name and new_name != str(base.get("name") or "").strip():
+            plan["name"] = new_name
         if delete_partner:
             plan["delete"] = "planned"
         return plan
-    save_track(store, partner_id, track, {"device": partner.get("device_name"), "base": base_id})
+    save_track(store, partner_id, track, {"device": partner.get("device_name"), "base": base_id,
+                                          "name": partner.get("name")})
     plan["result"] = _write(base_id, builtin, custom, intervals)
+    extra: dict = {}
+    if built:
+        plan["laps"] = extra["laps"] = _write_laps(base_id, base, built, intervals)
+    if name:
+        written_name = _write_name(base_id, base, partner, intervals)
+        if written_name:
+            plan["name"] = written_name
+            if not written_name.startswith("failed"):
+                extra["name_was"] = base.get("name")
     _save_state(store, base_id, {"partner": partner_id, "device": partner.get("device_name"),
                                  "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
-                                 "coverage": stats["coverage"], "streams": plan["streams"], "at": time.time()})
+                                 "coverage": stats["coverage"], "streams": plan["streams"], "at": time.time(),
+                                 **extra})
     store.set_meta(PARTNER_KEY + partner_id, base_id)
     if store.get_meta(SKIP_KEY + base_id):
         store.set_meta(SKIP_KEY + base_id, "")               # merged after all (by hand): no longer skipped
@@ -538,8 +715,9 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
 
 
 def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, *, apply: bool,
-             trainer_power: bool) -> dict:
-    """Intervals rebuilt the streams from the file: the merge again, from the copy on disk."""
+             trainer_power: bool, laps: bool = False) -> dict:
+    """Intervals rebuilt the streams from the file: the merge again, from the copy on disk (with the
+    laps when they are wanted: a reprocess rebuilds the intervals too)."""
     partner_id = state["partner"]
     plan = {"intervals_id": base_id, "apply": apply, "partner": partner_id, "offset": state.get("offset")}
     track = load_track(store, partner_id)
@@ -547,11 +725,13 @@ def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, 
         try:
             partner = intervals.activity(partner_id)
             partner["id"] = partner_id
-            track = _partner_track(partner, intervals, store)
+            track = _partner_track(partner, intervals, store, laps=laps)
         except Exception as exc:
             return {**plan, "outcome": "no_partner",
                     "reason": f"no copy of {partner_id} on disk and Intervals cannot give it ({type(exc).__name__})"}
-    base_time, base_start, _ = _base_axis(base, intervals, base_id)
+    elif laps and not track.laps and not state.get("partner_deleted"):
+        track.laps = file_laps(intervals, partner_id)      # a copy from before laps were kept
+    base_time, base_start, base_track = _base_axis(base, intervals, base_id)
     with_power = trainer_power and TRAINER_POWER in (state.get("streams") or [])
     builtin, custom, stats = build_streams(base_time, base_start, track, int(state.get("offset") or 0),
                                            trainer_power=with_power)
@@ -559,9 +739,15 @@ def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, 
     if not builtin or stats["coverage"] < MIN_COVERAGE:
         return {**plan, "outcome": "short_overlap"}
     plan["streams"] = [s["type"] for s in builtin + custom]
+    built = (build_intervals(track.laps, base_time, base_start, int(state.get("offset") or 0),
+                             watts=base_track.series.get("watts"), threshold=work_threshold(base)) if laps else [])
+    if laps:
+        plan["laps"] = len(built) if built else "none: fewer than two laps"
     if not apply:
         return {**plan, "outcome": "planned"}
     plan["result"] = _write(base_id, builtin, custom, intervals)
+    if built:
+        plan["laps"] = _write_laps(base_id, base, built, intervals)
     _save_state(store, base_id, {**state, "reapplied": time.time()})
     log.info("Virtual merge: %s written into %s again (its streams were rebuilt)", partner_id, base_id)
     return {**plan, "outcome": "reapplied"}
@@ -746,6 +932,8 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         return
     delete = bool(getattr(settings, "virtual_merge_delete", False))
     power = bool(getattr(settings, "virtual_merge_trainer_power", False))
+    name = bool(getattr(settings, "virtual_merge_name", False))
+    laps = bool(getattr(settings, "virtual_merge_laps", False))
 
     def count(key: str, n: int = 1) -> None:
         if n:
@@ -769,7 +957,7 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
             continue
         try:
             out = merge_activity(iid, intervals, store, apply=apply, listed=listed, trainer_power=power,
-                                 delete_partner=delete, delete_merged=delete_merged)
+                                 delete_partner=delete, delete_merged=delete_merged, name=name, laps=laps)
         except Exception as exc:
             if rate_limited(exc) is not None:
                 raise

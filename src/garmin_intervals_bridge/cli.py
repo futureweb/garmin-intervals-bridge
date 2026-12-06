@@ -133,6 +133,11 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--delete", action="store_true",
                        help="Delete the virtual ride once its route is in, never one with comments (default: "
                             "BRIDGE_VIRTUAL_MERGE_DELETE); given here, also the virtual rides of earlier merges")
+    merge.add_argument("--name", action="store_true",
+                       help="Give the Garmin activity the virtual ride's name (default: BRIDGE_VIRTUAL_MERGE_NAME)")
+    merge.add_argument("--laps", action="store_true",
+                       help="The virtual ride's laps as the Garmin activity's intervals, never over intervals "
+                            "edited by hand (default: BRIDGE_VIRTUAL_MERGE_LAPS)")
     merge.add_argument("--recheck", action="store_true", help="Write it again although the route is there")
     merge.add_argument("--forget", action="store_true",
                        help="Leave this activity alone from now on – after undoing the merge with Intervals' "
@@ -208,6 +213,10 @@ def build_parser() -> argparse.ArgumentParser:
                                "and from them fluid balance and sweat rate into the activity fields "
                                "GarminFluidIntake / GarminCaloriesConsumed / GarminSweatLoss / GarminFluidBalance / "
                                "GarminSweatRate, from the archived summaries; no Garmin request")
+    backfill.add_argument("--virtual-rides", action="store_true",
+                          help="Activities: only the indoor Garmin rides a virtual ride in Intervals covers (deleted "
+                               "there in favour of the virtual ride) – uploaded and merged; needs "
+                               "BRIDGE_VIRTUAL_MERGE=true")
     backfill.add_argument("--swap", action="store_true",
                           help="Activities: put each original into Garmin's copy in Intervals (in place: id, notes, "
                                "edited intervals, typed values stay; nothing deleted) instead of only completing it; "
@@ -1154,11 +1163,20 @@ def main(argv: list[str] | None = None) -> int:
                                  "%.1fs pause", start, end, args.pause)
                         out = backfill_intake(intervals, store, start=start, end=end, apply=args.apply,
                                               pause_seconds=args.pause)
-                    elif args.mode == "upload" and not args.archive_only:
-                        log.info("Backfill activities %s..%s, UPLOAD mode: originals of activities Intervals "
-                                 "does not have, %.1fs pause", start, end, args.pause)
+                    elif (args.mode == "upload" or args.virtual_rides) and not args.archive_only:
+                        if args.virtual_rides and not settings.virtual_merge:
+                            raise ValueError("--virtual-rides needs the virtual merge switched on (Settings → "
+                                             "Virtual rides, or BRIDGE_VIRTUAL_MERGE=true)")
+                        if args.virtual_rides:
+                            log.info("Backfill activities %s..%s for the virtual merge: the indoor Garmin rides a "
+                                     "virtual ride in Intervals covers, uploaded and merged, %.1fs pause",
+                                     start, end, args.pause)
+                        else:
+                            log.info("Backfill activities %s..%s, UPLOAD mode: originals of activities Intervals "
+                                     "does not have, %.1fs pause", start, end, args.pause)
                         out = sync_activities(settings, garmin, intervals, store, apply=args.apply,
-                                              allow_upload=True, date_range=(start, end), pause_seconds=args.pause)
+                                              allow_upload=True, date_range=(start, end), pause_seconds=args.pause,
+                                              virtual_only=args.virtual_rides)
                     else:
                         log.info("Backfill activities %s..%s, one original download per new activity, %.1fs pause%s",
                                  start, end, args.pause, " (archive only)" if args.archive_only else "")
@@ -1243,6 +1261,8 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
     intervals = IntervalsClient(settings.intervals_api_key, settings.intervals_athlete_id)
     power = args.trainer_power or settings.virtual_merge_trainer_power
     delete = args.delete or settings.virtual_merge_delete
+    name = args.name or settings.virtual_merge_name
+    laps = args.laps or settings.virtual_merge_laps
     if args.start:
         start = date.fromisoformat(args.start)
         end = date.fromisoformat(args.end) if args.end else datetime.now(settings.timezone).date()
@@ -1250,7 +1270,8 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
             raise ValueError("--from must not be after --to")
         out: dict = {}
         vmerge.merge_pass(SimpleNamespace(virtual_merge=True, virtual_merge_trainer_power=power,
-                                          virtual_merge_delete=delete),
+                                          virtual_merge_delete=delete, virtual_merge_name=name,
+                                          virtual_merge_laps=laps),
                           intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete)
         print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
         return 0 if not out.get("vmerge_failed") else 1
@@ -1264,7 +1285,7 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
     out = vmerge.merge_activity(iid, intervals, store, apply=args.apply,
                                 partner_id=intervals_id_of(args.partner, store, intervals) if args.partner else None,
                                 offset=args.offset, trainer_power=power, delete_partner=delete,
-                                delete_merged=args.delete, recheck=args.recheck)
+                                delete_merged=args.delete, recheck=args.recheck, name=name, laps=laps)
     print(json.dumps(out, indent=2, default=str))
     return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") and \
         out.get("delete") != "delete_failed" else 1

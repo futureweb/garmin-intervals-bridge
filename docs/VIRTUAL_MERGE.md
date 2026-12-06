@@ -10,7 +10,7 @@ into the Garmin activity in Intervals:
 
 | Written into the Garmin activity | Stays as the Garmin device recorded it |
 | --- | --- |
-| distance (from 0 at the Garmin recording's start), speed, elevation, position (the map) | power, heart rate, cadence, developer fields, Garmin's own streams and fields, laps, the activity type, name and notes |
+| distance (from 0 at the Garmin recording's start), speed, elevation, position (the map) | power, heart rate, cadence, developer fields, Garmin's own streams and fields, the activity type and notes; laps and name unless you ask for the virtual ride's (below) |
 
 Intervals then recalculates distance, elevation gain and speed. The Garmin file itself is never
 changed – nothing is merged into a new file – so Intervals' *Reprocess file* undoes it.
@@ -31,29 +31,52 @@ changed – nothing is merged into a new file – so Intervals' *Reprocess file*
   alone; `merge-virtual <id> --offset <seconds>` does it by hand.
 - **When:** within minutes, as soon as both rides are in Intervals – whichever arrives second
   completes the pair – and in every full run. In upload mode after the run that uploaded the
-  Garmin ride, and in every full run.
+  Garmin ride, and in every full run; a virtual ride that reached Intervals first does not count
+  as a copy of the Garmin ride there, so the Garmin ride still goes in.
 - **Reprocess file:** Intervals then rebuilds the streams from the Garmin file, the route is gone,
   and the next run writes it again – from the bridge's own copy of the virtual ride
   (`data/vmerge/`), so this works even after the virtual ride was deleted. To keep it undone:
   *Reprocess file*, then `merge-virtual <id> --forget`.
 
-## Two options
+## Options
 
 - **`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER=true`** – the virtual ride's power too, as the stream
   *Trainer power* (`TrainerPower`), next to your power meter's: the trainer against the power
   meter, ride by ride. The bridge creates that private stream field once.
+- **`BRIDGE_VIRTUAL_MERGE_NAME=true`** – the Garmin activity takes the virtual ride's name instead of
+  Garmin's ("Indoor Cycling"). With the first merge; a name you give it later stays.
+- **`BRIDGE_VIRTUAL_MERGE_LAPS=true`** – the virtual ride's laps as the Garmin activity's intervals: a
+  workout player marks every step with a lap. Shifted by the same clock offset as the route; a lap
+  counts as work unless the player marked it as rest, warm-up or cool-down, or – with an FTP in
+  Intervals – your power meter's average in it stays below your zone 3. Never over intervals you
+  edited; from a ride that came through Garmin the bridge reads the laps from the original it keeps,
+  else from the file Intervals keeps (one request).
 - **`BRIDGE_VIRTUAL_MERGE_DELETE=true`** – delete the virtual ride once its route is in. Without
   it the session stays twice in Intervals, and Intervals counts its load twice. Deleted only when
   Intervals lists the route on the Garmin activity, never a ride with comments, and a planned
-  workout the virtual ride was paired with is paired with the Garmin activity first. Its name,
-  notes and RPE are not carried over. A delete that fails is tried again on the next run.
+  workout the virtual ride was paired with is paired with the Garmin activity first. Its notes
+  and RPE are not carried over, its name only with `BRIDGE_VIRTUAL_MERGE_NAME`. A delete that fails is tried again on the next run.
   Deleting applies to merges from the moment it is switched on – ticking the box never deletes
   what was merged before. Those virtual rides the *Settings* page lists, with a button that
   deletes them (the same checks); or `merge-virtual <id> --delete --apply`, and for a range
   `merge-virtual --from <date> --delete` (dry run first).
 
-On the web page: *Settings*, the three boxes under *Virtual rides*. In the setup the bridge asks
-once you have virtual rides in the last 90 days.
+On the web page: *Settings*, the boxes under *Virtual rides*. In the setup the bridge asks once you
+have virtual rides in the last 90 days.
+
+## Garmin rides deleted in favour of the virtual ride
+
+Kept only the virtual ride so far and deleted the Garmin one in Intervals? With the merge switched
+on, *Actions → The past → Indoor Garmin rides next to a virtual ride* brings them back for a date
+range: each indoor Garmin ride that a virtual ride in Intervals covers, and that Intervals does not
+have, goes in as your own upload (from the original the bridge keeps, else downloaded from Garmin),
+and the virtual ride's route is merged into it – with the options ticked above. Nothing else is
+uploaded. On the command line:
+
+```
+garmin-intervals-bridge backfill --scope activities --virtual-rides --from 2026-01-01           # dry run
+garmin-intervals-bridge backfill --scope activities --virtual-rides --from 2026-01-01 --apply
+```
 
 ## By hand
 
@@ -67,7 +90,7 @@ garmin-intervals-bridge merge-virtual --from 2026-10-01 --delete                
 ```
 
 The activity: its Intervals id or link, or its Garmin Connect link (the one in the activity's summary in
-Intervals). `--trainer-power` and `--delete` add the options for that run; `--delete` given here also deletes
+Intervals). `--trainer-power`, `--name`, `--laps` and `--delete` add the options for that run; `--delete` given here also deletes
 the virtual ride of an activity merged while deleting was off. Works without `BRIDGE_VIRTUAL_MERGE`,
 next to a running bridge, and needs no Garmin sign-in.
 
