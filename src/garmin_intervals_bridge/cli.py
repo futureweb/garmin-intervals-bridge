@@ -129,7 +129,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Seconds to add to the Garmin clock to land on the virtual ride's (no alignment)")
     merge.add_argument("--trainer-power", action="store_true",
                        help="Also the virtual ride's power, as the stream TrainerPower (default: "
-                            "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER)")
+                            "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER); given here, also into earlier merges made "
+                            "without it, from the bridge's copy of the virtual ride")
     merge.add_argument("--delete", action="store_true",
                        help="Delete the virtual ride once its route is in, never one with comments (default: "
                             "BRIDGE_VIRTUAL_MERGE_DELETE); given here, also the virtual rides of earlier merges")
@@ -1272,7 +1273,8 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
         vmerge.merge_pass(SimpleNamespace(virtual_merge=True, virtual_merge_trainer_power=power,
                                           virtual_merge_delete=delete, virtual_merge_name=name,
                                           virtual_merge_laps=laps),
-                          intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete)
+                          intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete,
+                          power_merged=args.trainer_power)
         print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
         return 0 if not out.get("vmerge_failed") else 1
     iid = intervals_id_of(args.activity, store, intervals)
@@ -1285,10 +1287,11 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
     out = vmerge.merge_activity(iid, intervals, store, apply=args.apply,
                                 partner_id=intervals_id_of(args.partner, store, intervals) if args.partner else None,
                                 offset=args.offset, trainer_power=power, delete_partner=delete,
-                                delete_merged=args.delete, recheck=args.recheck, name=name, laps=laps)
+                                delete_merged=args.delete, recheck=args.recheck, name=name, laps=laps,
+                                power_merged=args.trainer_power)
     print(json.dumps(out, indent=2, default=str))
     return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") and \
-        out.get("delete") != "delete_failed" else 1
+        out.get("delete") != "delete_failed" and not str(out.get("trainer_power", "")).startswith("not now") else 1
 
 
 if __name__ == "__main__":

@@ -594,7 +594,7 @@ def _exists(intervals: Any, activity_id: str) -> bool:
 def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, listed: list[dict] | None = None,
                    partner_id: str | None = None, offset: int | None = None, trainer_power: bool = False,
                    delete_partner: bool = False, delete_merged: bool = False, recheck: bool = False,
-                   name: bool = False, laps: bool = False) -> dict:
+                   name: bool = False, laps: bool = False, power_merged: bool = False) -> dict:
     """Merge the virtual ride recorded alongside into this Garmin activity (dry run unless `apply`).
 
     Outcomes:
@@ -611,6 +611,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
     `delete_merged` (only by hand: `merge-virtual … --delete`): an activity merged while deleting was
     off has its virtual ride deleted now – `delete` says how that went. `name` gives the Garmin
     activity the virtual ride's name, `laps` its laps as intervals (both with the first merge).
+    `power_merged` (only by hand: the page's button, `merge-virtual … --trainer-power`): an activity
+    merged while trainer power was off gets it now, from the copy on disk – `trainer_power` says how.
     """
     base_id = _checked(base_id)
     base = intervals.activity(base_id)
@@ -622,6 +624,8 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
     if state and state.get("partner") and not state.get("forgotten") and partner_id in (None, state["partner"]):
         if "latlng" in (base.get("stream_types") or []) and not recheck:
             out = {**plan, "outcome": "already_merged", "partner": state["partner"]}
+            if power_merged and _powerless(state):
+                out["trainer_power"] = add_trainer_power(base_id, intervals, store, apply=apply, base=base)
             if delete_merged and _undeleted(state):
                 out["delete"] = delete_merged_partner(base_id, intervals, store, apply=apply)
             return out
@@ -698,9 +702,11 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
             plan["name"] = written_name
             if not written_name.startswith("failed"):
                 extra["name_was"] = base.get("name")
+    written = [t for t in plan["streams"] if t != TRAINER_POWER
+               or not str(plan["result"].get("trainer_power", "")).startswith("failed")]
     _save_state(store, base_id, {"partner": partner_id, "device": partner.get("device_name"),
                                  "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
-                                 "coverage": stats["coverage"], "streams": plan["streams"], "at": time.time(),
+                                 "coverage": stats["coverage"], "streams": written, "at": time.time(),
                                  **extra})
     store.set_meta(PARTNER_KEY + partner_id, base_id)
     if store.get_meta(SKIP_KEY + base_id):
@@ -820,9 +826,7 @@ def _undeleted(state: dict | None) -> bool:
                 and not state.get("partner_gone") and not state.get("partner_kept"))
 
 
-def undeleted(store: Any) -> list[dict]:
-    """Merges whose virtual ride is still in Intervals as far as the bridge knows – made while deleting
-    was off. From the bridge's own records, no request: what the page offers to delete."""
+def _records(store: Any, wanted: Any) -> list[dict]:
     found = []
     for key, raw in store.meta_items(STATE_KEY + "*"):
         base_id = key[len(STATE_KEY):]
@@ -830,10 +834,16 @@ def undeleted(store: Any) -> list[dict]:
             state = json.loads(raw) if raw else None
         except ValueError:
             continue
-        if isinstance(state, dict) and _ID.fullmatch(base_id) and _undeleted(state):
+        if isinstance(state, dict) and _ID.fullmatch(base_id) and wanted(state):
             found.append({"base": base_id, "partner": str(state["partner"]), "device": state.get("device"),
                           "at": state.get("at")})
     return sorted(found, key=lambda item: item.get("at") or 0)
+
+
+def undeleted(store: Any) -> list[dict]:
+    """Merges whose virtual ride is still in Intervals as far as the bridge knows – made while deleting
+    was off. From the bridge's own records, no request: what the page offers to delete."""
+    return _records(store, _undeleted)
 
 
 def delete_merged_partner(base_id: str, intervals: Any, store: Any, *, apply: bool) -> str:
@@ -884,6 +894,69 @@ def retry_deletes(intervals: Any, store: Any) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Trainer power for merges made while it was off
+# ---------------------------------------------------------------------------
+
+def _powerless(state: dict | None) -> bool:
+    return bool(state and state.get("partner") and not state.get("forgotten")
+                and TRAINER_POWER not in (state.get("streams") or []) and not state.get("no_trainer_power"))
+
+
+def powerless(store: Any) -> list[dict]:
+    """Merges without the stream TrainerPower – made while that box was off. From the bridge's own
+    records, no request: what the page offers to complete."""
+    return _records(store, _powerless)
+
+
+def add_trainer_power(base_id: str, intervals: Any, store: Any, *, apply: bool, base: dict | None = None,
+                      field_checked: bool = False) -> str:
+    """The virtual ride's power for an earlier merge – only when asked for (the page's button,
+    `merge-virtual … --trainer-power`), never because the box was ticked later. From the copy of the
+    virtual ride the bridge kept, so one deleted since is no obstacle; the stream TrainerPower alone is
+    written, the route stays as it is. A virtual ride without power is noted and not offered again."""
+    state = merge_state(store, base_id)
+    if not _powerless(state):
+        return "nothing to add"
+    partner_id = str(state["partner"])
+    track = load_track(store, partner_id)
+    if track is None and not state.get("partner_deleted"):
+        try:
+            partner = intervals.activity(partner_id)
+        except Exception as exc:
+            if _status(exc) != 404:
+                raise
+        else:
+            partner["id"] = partner_id
+            track = _partner_track(partner, intervals, store)
+    if track is None or not track.has("watts"):
+        why = "no copy of the virtual ride" if track is None else "the virtual ride has no power"
+        if apply:
+            _save_state(store, base_id, {**state, "no_trainer_power": why})
+        return f"none: {why}"
+    if base is None:
+        base = intervals.activity(base_id)
+    if "latlng" not in (base.get("stream_types") or []):
+        return "not now: a reprocess took the route out; the next run writes it again"
+    base_time, base_start, _ = _base_axis(base, intervals, base_id)
+    _, custom, _ = build_streams(base_time, base_start, track, int(state.get("offset") or 0), trainer_power=True)
+    if not custom:
+        why = "no power where the two rides overlap"
+        if apply:
+            _save_state(store, base_id, {**state, "no_trainer_power": why})
+        return f"none: {why}"
+    if not apply:
+        return "planned"
+    if not field_checked:
+        ensure_trainer_power(intervals)
+    intervals.put_streams(base_id, custom)
+    _save_state(store, base_id, {**state, "streams": [*(state.get("streams") or []), TRAINER_POWER],
+                                 "trainer_power_added": time.time()})
+    log.info("Virtual merge: trainer power of %s added to %s (merged while trainer power was off)",
+             partner_id, base_id)
+    return "added"
+
+
+# ---------------------------------------------------------------------------
 # The scheduled runs
 # ---------------------------------------------------------------------------
 
@@ -924,7 +997,7 @@ def due(item: dict, listed: list[dict], store: Any) -> bool:
 
 
 def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: Any, *, apply: bool,
-               metrics: dict, delete_merged: bool = False) -> None:
+               metrics: dict, delete_merged: bool = False, power_merged: bool = False) -> None:
     """The scheduled part (BRIDGE_VIRTUAL_MERGE=true): every Garmin ride in the window with a
     virtual ride alongside, and every merged one whose streams a reprocess rebuilt. Problems are
     logged and counted; they never fail the run they are part of."""
@@ -952,12 +1025,14 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         if not isinstance(item, dict):
             continue
         iid = str(item.get("id") or "")
-        earlier = delete_merged and _ID.fullmatch(iid) is not None and _undeleted(merge_state(store, iid))
+        known = merge_state(store, iid) if _ID.fullmatch(iid) else None
+        earlier = (delete_merged and _undeleted(known)) or (power_merged and power and _powerless(known))
         if not earlier and not due(item, listed, store):
             continue
         try:
             out = merge_activity(iid, intervals, store, apply=apply, listed=listed, trainer_power=power,
-                                 delete_partner=delete, delete_merged=delete_merged, name=name, laps=laps)
+                                 delete_partner=delete, delete_merged=delete_merged, name=name, laps=laps,
+                                 power_merged=power_merged)
         except Exception as exc:
             if rate_limited(exc) is not None:
                 raise
@@ -977,6 +1052,11 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
                      out["offset"], out["method"], out["coverage"] * 100)
         elif outcome == "already_merged" and out.get("delete") == "planned":
             log.info("DRY-RUN would delete %s: its route went into %s earlier", out["partner"], iid)
+        power_added = str(out.get("trainer_power") or "")
+        if power_added in ("added", "planned"):
+            count("vmerge_trainer_power_" + power_added)
+        elif power_added.startswith("none"):
+            count("vmerge_trainer_power_none")
         deleted = str(out.get("delete") or "")
         if deleted == "deleted":
             count("vmerge_deleted")

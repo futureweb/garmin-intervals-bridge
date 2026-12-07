@@ -16,7 +16,9 @@
   the session's load twice (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the
   Garmin activity first). Deleting applies to merges from the moment it is switched on; virtual rides merged
   before stay until you ask: *Settings* lists them with a button (thanks MedTechCD for the first test), or
-  `merge-virtual … --delete`. On the web page under *Settings*; by hand and for the past: `merge-virtual`.
+  `merge-virtual … --delete`. Trainer power the same way: rides merged before that box was ticked get it from
+  the button or `merge-virtual … --trainer-power`, out of the bridge's copy of each virtual ride – also of
+  the ones deleted since (thanks Maryka_Sennema). On the web page under *Settings*; by hand and for the past: `merge-virtual`.
   Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
 - **The virtual ride's name and laps** (both off by default): `BRIDGE_VIRTUAL_MERGE_NAME` gives the Garmin
   activity the virtual ride's name instead of Garmin's "Indoor Cycling" (asked for by Maryka_Sennema);

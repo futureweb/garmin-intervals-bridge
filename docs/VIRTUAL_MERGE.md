@@ -42,7 +42,10 @@ changed – nothing is merged into a new file – so Intervals' *Reprocess file*
 
 - **`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER=true`** – the virtual ride's power too, as the stream
   *Trainer power* (`TrainerPower`), next to your power meter's: the trainer against the power
-  meter, ride by ride. The bridge creates that private stream field once.
+  meter, ride by ride. The bridge creates that private stream field once. Rides merged before the
+  box was ticked get it only when you ask: *Settings* lists them with a button, or
+  `merge-virtual … --trainer-power` (one activity, or `--from`/`--to`). The power comes from the copy
+  of each virtual ride the bridge keeps – also of the ones deleted since; the route is not touched.
 - **`BRIDGE_VIRTUAL_MERGE_NAME=true`** – the Garmin activity takes the virtual ride's name instead of
   Garmin's ("Indoor Cycling"). With the first merge; a name you give it later stays.
 - **`BRIDGE_VIRTUAL_MERGE_LAPS=true`** – the virtual ride's laps as the Garmin activity's intervals: a
