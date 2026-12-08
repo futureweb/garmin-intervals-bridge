@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 — 2026-12-08
+
+Zwift, MyWhoosh, Rouvy … and the Garmin recording of the same trainer session become one activity: the route
+into the Garmin ride, if you like also the name, the laps and the trainer power – and the virtual ride deleted
+afterwards.
 
 ### Added
 
@@ -13,14 +17,14 @@
   lined up on power, cadence or heart rate, not on the clocks: a head unit indoors for weeks drifts by seconds.
   Optionally the trainer's power as *Power2*, Intervals' second power stream, next to the power meter's
   (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`; thanks MedTechCD for pointing to Power2 instead of a custom stream –
-  rides where a beta wrote the custom stream *Trainer power* move over with the button in *Settings*), and the virtual ride deleted afterwards, so Intervals does not count
-  the session's load twice (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the
-  Garmin activity first). Deleting applies to merges from the moment it is switched on; virtual rides merged
+  rides where a beta wrote the custom stream *Trainer power* move over with the button in *Settings*), and
+  the virtual ride deleted afterwards, so Intervals does not count the session's load twice
+  (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the Garmin activity first). Deleting applies to merges from the moment it is switched on; virtual rides merged
   before stay until you ask: *Settings* lists them with a button (thanks MedTechCD for the first test), or
   `merge-virtual … --delete`. Trainer power the same way: rides merged before that box was ticked get it from
   the button or `merge-virtual … --trainer-power`, out of the bridge's copy of each virtual ride – also of
-  the ones deleted since (thanks Maryka_Sennema). On the web page under *Settings*; by hand and for the past: `merge-virtual`.
-  Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+  the ones deleted since (thanks Maryka_Sennema). On the web page under *Settings*; by hand and for the past:
+  `merge-virtual`. Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
 - **The virtual ride's name and laps** (both off by default): `BRIDGE_VIRTUAL_MERGE_NAME` gives the Garmin
   activity the virtual ride's name instead of Garmin's "Indoor Cycling" (asked for by Maryka_Sennema);
   `BRIDGE_VIRTUAL_MERGE_LAPS` makes the virtual ride's laps – a workout player marks every step – the Garmin
@@ -43,6 +47,13 @@
 - **Autostart switched off in Task Scheduler** (Windows): the status page said "Starts when you log in: yes"
   for a task switched off there, and offered to restart it. It now says it is switched off, in every Windows
   language, and that `autostart` switches it on again.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app. The merge stays off until you switch
+it on: *Settings → Virtual rides* on the web page, or `BRIDGE_VIRTUAL_MERGE=true`. Testers of the 0.13.0 betas:
+the same command brings you back onto the releases from PyPI; settings and merges stay as they are.
 
 ## 0.12.23 — 2026-12-01
 
