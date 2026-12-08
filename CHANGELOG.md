@@ -11,8 +11,9 @@
   the Garmin recording's, and the Garmin file stays as it is – *Reprocess file* undoes it, and the next run
   writes it again from the bridge's own copy unless you `merge-virtual <id> --forget`. The two recordings are
   lined up on power, cadence or heart rate, not on the clocks: a head unit indoors for weeks drifts by seconds.
-  Optionally the trainer's power as the stream *Trainer power*, next to the power meter's
-  (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), and the virtual ride deleted afterwards, so Intervals does not count
+  Optionally the trainer's power as *Power2*, Intervals' second power stream, next to the power meter's
+  (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`; thanks MedTechCD for pointing to Power2 instead of a custom stream –
+  rides where a beta wrote the custom stream *Trainer power* move over with the button in *Settings*), and the virtual ride deleted afterwards, so Intervals does not count
   the session's load twice (`BRIDGE_VIRTUAL_MERGE_DELETE`; never one with comments, a paired workout moves to the
   Garmin activity first). Deleting applies to merges from the moment it is switched on; virtual rides merged
   before stay until you ask: *Settings* lists them with a button (thanks MedTechCD for the first test), or

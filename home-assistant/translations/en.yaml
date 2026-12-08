@@ -38,8 +38,8 @@ configuration:
       speed, elevation and position go into the Garmin activity; power, heart rate and developer fields stay the
       Garmin recording's, the Garmin file is not changed.
   virtual_merge_trainer_power:
-    name: … and the trainer's power as a stream
-    description: The virtual ride's power as the stream "Trainer power", next to your power meter's (created once).
+    name: … and the trainer's power as Power2
+    description: The virtual ride's power as Power2, Intervals' second power stream, next to your power meter's.
   virtual_merge_name:
     name: … and the virtual ride's name
     description: The Garmin activity takes the virtual ride's name instead of Garmin's ("Indoor Cycling").

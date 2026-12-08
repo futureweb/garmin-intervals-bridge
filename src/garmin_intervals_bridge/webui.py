@@ -785,7 +785,7 @@ class UI:
                      if settings.swap else settings.swap),
                     ("Merge virtual rides into the Garmin ride",
                      ", ".join([str(settings.virtual_merge)]
-                               + (["TrainerPower"] if settings.virtual_merge_trainer_power else [])
+                               + (["trainer power (Power2)"] if settings.virtual_merge_trainer_power else [])
                                + (["its name"] if settings.virtual_merge_name else [])
                                + (["its laps"] if settings.virtual_merge_laps else [])
                                + (["the virtual ride deleted"] if settings.virtual_merge_delete else []))),
@@ -821,8 +821,8 @@ class UI:
                  + box("virtual_merge", "Virtual rides: the route of a Zwift/MyWhoosh/Rouvy ride (distance, speed, "
                                         "elevation, position) into the Garmin recording of the same session – the "
                                         "Garmin file stays as it is", settings.virtual_merge)
-                 + box("virtual_merge_trainer_power", "… and the virtual ride's power as the stream TrainerPower, "
-                                                      "next to your power meter's (creates that field)",
+                 + box("virtual_merge_trainer_power", "… and the virtual ride's power as Power2, Intervals' second "
+                                                      "power stream, next to your power meter's",
                        settings.virtual_merge_trainer_power)
                  + box("virtual_merge_name", "… and the virtual ride's name instead of Garmin's (\"Indoor Cycling\")",
                        settings.virtual_merge_name)
@@ -937,34 +937,46 @@ class UI:
         return self.settings_page(session, f'<section><p class="{cls}"><b>Virtual rides of earlier merges:</b></p>'
                                            f'<ul>{lines or "<li>none left to delete</li>"}</ul></section>')
 
-    # ---- merges made while trainer power was off ----
+    # ---- trainer power into Power2 for earlier merges ----
 
     def _vmerge_power_backlog(self, session: Session, settings: Settings) -> str:
-        """Trainer power switched on after some merges: those get it only when asked for here, from the
-        bridge's copy of each virtual ride. From the bridge's records, no request."""
+        """Merges without trainer power in Power2 – made while that box was off, or with the custom stream
+        TrainerPower of 0.13.0b2-b4: they get it only when asked for here. From the bridge's records."""
         if not (settings.virtual_merge and settings.virtual_merge_trainer_power):
             return ""
         store = Store(settings.data_dir)
         try:
-            backlog = vmerge.powerless(store)
+            backlog = vmerge.power_todo(store)
         finally:
             store.close()
         if not backlog:
             return ""
         shown = backlog[:VMERGE_BACKLOG_SHOWN]
         items = "".join(f'<li>{_activity_link(b["base"])}'
-                        + (f' (route from {esc(b["device"])})' if b.get("device") else "") + '</li>' for b in shown)
+                        + (f' (route from {esc(b["device"])})' if b.get("device") else "")
+                        + (" – now in the custom stream Trainer power" if b.get("custom") else "") + '</li>'
+                        for b in shown)
         more = f"<li>… and {len(backlog) - len(shown)} more</li>" if len(backlog) > len(shown) else ""
         several = len(backlog) > 1
         count = f"{len(backlog)} ride{'s' if several else ''}"
-        return (f'<section><h2>Rides merged before trainer power was on</h2>'
-                f'<p>{count} got the route of {"their" if several else "its"} virtual ride without the stream '
-                f'Trainer power. The bridge kept a copy of each virtual ride – also of those deleted since – and '
-                f'the button adds the trainer\'s power from it. The route stays as it is.</p><ul>{items}{more}</ul>'
+        moving = sum(1 for b in backlog if b.get("custom"))
+        what = []
+        if len(backlog) - moving:
+            what.append(f"{len(backlog) - moving} got the route of the virtual ride without its power – the bridge "
+                        "kept a copy of each virtual ride, also of those deleted since, and takes the power from it")
+        if moving:
+            what.append(f"{moving} have it in the custom stream Trainer power of an earlier beta – it moves into "
+                        "Power2, off the custom stream")
+        return (f'<section><h2>Trainer power into Power2</h2>'
+                f'<p>Trainer power now goes into Power2, Intervals\' second power stream, next to your power '
+                f'meter\'s. Of the merged rides, {"; ".join(what)}. The route stays as it is.</p>'
+                f'<ul>{items}{more}</ul>'
                 + self.form(session, "/settings/vmerge-power", "",
-                            f"Add trainer power to these {count}" if several else "Add trainer power to this ride")
+                            f"Trainer power into Power2 on these {count}" if several
+                            else "Trainer power into Power2 on this ride")
                 + f'<p class="muted">Up to {VMERGE_POWER_AT_ONCE} per click. A virtual ride recorded without power '
-                  'is skipped and not offered again.</p></section>')
+                  'is skipped and not offered again; a Garmin ride with a Power2 of its own (two power meters) '
+                  'keeps it, and trainer power stays in the custom stream there.</p></section>')
 
     def vmerge_power_post(self, session: Session, query: dict, form: dict) -> str:
         settings = self.settings()
@@ -973,30 +985,27 @@ class UI:
         store = Store(settings.data_dir)
         done: dict[str, list[str]] = {}
         try:
-            backlog = vmerge.powerless(store)[:VMERGE_POWER_AT_ONCE]
+            backlog = vmerge.power_todo(store)[:VMERGE_POWER_AT_ONCE]
             intervals = self._intervals(settings) if backlog else None
-            checked = False
             for item in backlog:
                 try:
-                    if not checked:
-                        vmerge.ensure_trainer_power(intervals)          # the field once, not per ride
-                        checked = True
-                    outcome = vmerge.add_trainer_power(item["base"], intervals, store, apply=True, field_checked=True)
+                    outcome = vmerge.add_trainer_power(item["base"], intervals, store, apply=True)
                 except Exception as exc:
-                    outcome = f"not added ({type(exc).__name__}); try again later"
+                    outcome = f"not done ({type(exc).__name__}); try again later"
                     if rate_limited(exc) is not None:
                         done.setdefault(outcome, []).append(item["base"])
                         break
                 done.setdefault(outcome, []).append(item["base"])
-            left = len(vmerge.powerless(store))
+            left = len(vmerge.power_todo(store))
         finally:
             store.close()
-        log.info("Trainer power added to earlier merges from the web page: %s", {k: len(v) for k, v in done.items()})
+        log.info("Trainer power into Power2 for earlier merges from the web page: %s",
+                 {k: len(v) for k, v in done.items()})
         lines = "".join(f'<li>{esc(outcome)}: {esc(", ".join(ids))}</li>' for outcome, ids in done.items())
-        cls = "ok" if all(k == "added" or k.startswith("none") for k in done) else "warn"
+        cls = "ok" if all(k in ("added", "moved") or k.startswith(("none", "kept")) for k in done) else "warn"
         rest = f'<p>{left} still to do: the button again.</p>' if left else ""
-        return self.settings_page(session, f'<section><p class="{cls}"><b>Trainer power for earlier merges:</b></p>'
-                                           f'<ul>{lines or "<li>none left to add</li>"}</ul>{rest}</section>')
+        return self.settings_page(session, f'<section><p class="{cls}"><b>Trainer power into Power2:</b></p>'
+                                           f'<ul>{lines or "<li>nothing left to do</li>"}</ul>{rest}</section>')
 
     def _schedule(self, settings: Settings) -> str:
         store = Store(settings.data_dir)

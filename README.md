@@ -293,7 +293,7 @@ activity – power, heart rate, developer fields and everything else stay the Ga
 and the Garmin file stays untouched (*Reprocess file* undoes it; the next run writes it again
 unless you `merge-virtual <id> --forget`). Only for a Garmin ride without a GPS track and exactly
 one virtual ride covering it, lined up on power, cadence or heart rate – a drifting head-unit
-clock does not matter. Optionally the trainer's power as the stream *Trainer power*
+clock does not matter. Optionally the trainer's power as *Power2*, Intervals' second power stream
 (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), the virtual ride's name (`BRIDGE_VIRTUAL_MERGE_NAME`), its laps
 as the intervals (`BRIDGE_VIRTUAL_MERGE_LAPS`), and the virtual ride deleted afterwards so its load is
 not counted twice (`BRIDGE_VIRTUAL_MERGE_DELETE`, never one with comments; for merges from then on –
@@ -725,7 +725,7 @@ win. Relative paths in a settings file count from its folder.
 | `BRIDGE_SWAP_METHOD` | `replace` | `replace`: the original into the same activity, nothing deleted; `upload`: a new activity of your own, Garmin's copy deleted |
 | `BRIDGE_SWAP_HOURS` | `48` | `upload` only: only copies imported this recently are swapped automatically |
 | `BRIDGE_VIRTUAL_MERGE` | `false` | `true`: the route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session ([docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md)) |
-| `BRIDGE_VIRTUAL_MERGE_TRAINER_POWER` | `false` | `true`: also the virtual ride's power, as the stream *Trainer power* (the field is created once) |
+| `BRIDGE_VIRTUAL_MERGE_TRAINER_POWER` | `false` | `true`: also the virtual ride's power, as *Power2* – Intervals' second power stream, next to your power meter's |
 | `BRIDGE_VIRTUAL_MERGE_NAME` | `false` | `true`: the Garmin activity takes the virtual ride's name instead of Garmin's ("Indoor Cycling") |
 | `BRIDGE_VIRTUAL_MERGE_LAPS` | `false` | `true`: the virtual ride's laps (a workout player marks every step) as the Garmin activity's intervals; never over intervals you edited |
 | `BRIDGE_VIRTUAL_MERGE_DELETE` | `false` | `true`: delete the virtual ride once its route is in – else Intervals counts the session's load twice; never one with comments |

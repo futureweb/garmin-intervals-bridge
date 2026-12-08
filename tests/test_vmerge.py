@@ -12,6 +12,7 @@ from garmin_intervals_bridge import vmerge
 from garmin_intervals_bridge.fit import FIT_EPOCH
 from garmin_intervals_bridge.store import Store
 from garmin_intervals_bridge.vmerge import (
+    POWER2,
     TRAINER_POWER,
     Track,
     build_streams,
@@ -102,7 +103,7 @@ class Intervals:
 
     def add(self, iid, obj, streams):
         self.objs[iid] = {**obj, "id": iid, "stream_types": list(obj["stream_types"])}
-        self.stream_data[iid] = streams
+        self.stream_data[iid] = list(streams)
 
     def activities(self, start, end, fields=None, limit=None):
         return [dict(o) for k, o in self.objs.items() if k not in self.deleted]
@@ -119,17 +120,21 @@ class Intervals:
         return [dict(s) for s in self.stream_data[iid] if types is None or s["type"] in types]
 
     def put_streams(self, iid, body):
-        if any(b.get("custom") for b in body) and self.custom_put_error:
-            raise self.custom_put_error
+        if any(b.get("custom") or b["type"] == POWER2 for b in body) and self.custom_put_error:
+            raise self.custom_put_error                  # trainer power refused, the route not
         self.puts.append((iid, body))
-        types = self.objs[iid]["stream_types"]
-        types.extend(b["type"] for b in body if b["type"] not in types)
-        return {"updated": [b["type"] for b in body], "deleted": []}
+        types, kept = self.objs[iid]["stream_types"], self.stream_data.setdefault(iid, [])
+        gone = {b["type"] for b in body if all(v is None for v in b.get("data") or [])}   # emptied = removed
+        types[:] = [t for t in types if t not in gone] + [b["type"] for b in body
+                                                          if b["type"] not in types and b["type"] not in gone]
+        kept[:] = [s for s in kept if s["type"] not in {b["type"] for b in body}] + [
+            dict(b) for b in body if b["type"] not in gone]
+        return {"updated": [b["type"] for b in body if b["type"] not in gone], "deleted": sorted(gone)}
 
     def reprocess(self, iid):
         """Intervals' "Reprocess file": the streams from the file again, the bridge's gone."""
         self.objs[iid]["stream_types"] = [t for t in self.objs[iid]["stream_types"]
-                                          if t not in ("latlng", "altitude", TRAINER_POWER)]
+                                          if t not in ("latlng", "altitude", TRAINER_POWER, POWER2)]
 
     def custom_items(self):
         return list(self.items)
@@ -167,7 +172,7 @@ def setup(tmp_path, **ride):
 
 def written(i, iid="i100"):
     """The last PUT of built-in streams into `iid`, by type."""
-    body = [b for k, b in i.puts if k == iid and not any(s.get("custom") for s in b)][-1]
+    body = [b for k, b in i.puts if k == iid and not any(s.get("custom") or s["type"] == POWER2 for s in b)][-1]
     return {s["type"]: s for s in body}
 
 
@@ -360,17 +365,27 @@ def test_a_partner_merged_into_an_activity_that_is_gone_can_go_into_its_successo
 
 # --- trainer power --------------------------------------------------------------------------
 
-def test_trainer_power_gets_its_field_once_and_a_put_of_its_own(tmp_path):
+def test_trainer_power_goes_into_power2_with_a_put_of_its_own(tmp_path):
     r, i, st = setup(tmp_path)
+    out = merge_activity("i100", i, st, apply=True, trainer_power=True)
+    assert out["streams"][-1] == POWER2 and "trainer_power_field" not in out["result"]
+    assert [s["type"] for s in i.puts[1][1]] == [POWER2] and "custom" not in i.puts[1][1][0]
+    assert not i.created_items                                          # no custom stream field
+    assert POWER2 in merge_state(st, "i100")["streams"] and not merge_state(st, "i100").get("power2_own")
+    st.close()
+
+
+def test_a_garmin_ride_with_a_power2_of_its_own_keeps_it(tmp_path):
+    r = Ride()
+    r.base["stream_types"].append(POWER2)                               # two power meters on the head unit
+    r.base_streams.append({"type": POWER2, "data": [150] * 2400})
+    i, st = Intervals(r), Store(tmp_path)
     out = merge_activity("i100", i, st, apply=True, trainer_power=True)
     assert out["streams"][-1] == TRAINER_POWER and out["result"]["trainer_power_field"] == "created"
     assert [s["type"] for s in i.puts[1][1]] == [TRAINER_POWER] and i.puts[1][1][0]["custom"] is True
     assert i.created_items[0]["type"] == "ACTIVITY_STREAM" and i.reorders
-    i.add("i101", Ride().base, r.base_streams)
-    i.add("i201", r.partner, r.partner_streams)
-    i.deleted += ["i100", "i200"]
-    merge_activity("i101", i, st, apply=True, trainer_power=True)
-    assert len(i.created_items) == 1                                    # the field exists now
+    assert not any(s["type"] == POWER2 for _, body in i.puts for s in body)
+    assert merge_state(st, "i100")["power2_own"] is True and vmerge.power_todo(st) == []
     st.close()
 
 

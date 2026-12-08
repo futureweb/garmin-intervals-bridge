@@ -128,9 +128,10 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--offset", type=int, metavar="SECONDS",
                        help="Seconds to add to the Garmin clock to land on the virtual ride's (no alignment)")
     merge.add_argument("--trainer-power", action="store_true",
-                       help="Also the virtual ride's power, as the stream TrainerPower (default: "
+                       help="Also the virtual ride's power, as Power2 – Intervals' second power stream (default: "
                             "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER); given here, also into earlier merges made "
-                            "without it, from the bridge's copy of the virtual ride")
+                            "without it, from the bridge's copy of the virtual ride, and moved into Power2 where "
+                            "an earlier beta wrote the custom stream TrainerPower")
     merge.add_argument("--delete", action="store_true",
                        help="Delete the virtual ride once its route is in, never one with comments (default: "
                             "BRIDGE_VIRTUAL_MERGE_DELETE); given here, also the virtual rides of earlier merges")

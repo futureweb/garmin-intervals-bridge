@@ -11,10 +11,10 @@ Fail closed, like the enrich step: exactly one virtual ride must overlap the Gar
 two recordings are lined up on a signal both carry (power, else cadence, else heart rate) – never
 on the clocks alone: a head unit kept indoors for weeks drifts by seconds.
 
-Optional, each behind its own setting: the virtual ride's power as the custom stream TrainerPower
-(power meter against trainer), its name, its laps as the Garmin activity's intervals (a workout
-player marks every step), and deleting the virtual ride once its route is on the Garmin activity –
-otherwise Intervals counts the session's load twice.
+Optional, each behind its own setting: the virtual ride's power as Intervals' second power stream
+"Power2" (power meter against trainer, as from a head unit recording two meters), its name, its laps
+as the Garmin activity's intervals (a workout player marks every step), and deleting the virtual ride
+once its route is on the Garmin activity – otherwise Intervals counts the session's load twice.
 """
 from __future__ import annotations
 
@@ -61,7 +61,9 @@ STATE_KEY = "vmerge:"              # + Garmin activity's Intervals id: what was 
 PARTNER_KEY = "vmerge-partner:"    # + virtual ride's Intervals id: the Garmin activity it went into
 DELETE_KEY = "vmerge-delete:"      # + virtual ride's Intervals id: a delete to try again
 SKIP_KEY = "vmerge-skip:"          # + Garmin activity's Intervals id: the partner that did not fit (not again)
-TRAINER_POWER = "TrainerPower"
+POWER2 = "secondary_power"         # Intervals' second power stream ("Power2"): where trainer power goes
+TRAINER_POWER = "TrainerPower"     # the custom stream of 0.13.0b2-b4; still used when the Garmin ride has a
+                                   # Power2 of its own (two power meters on the head unit), which stays
 SEMICIRCLES = 180.0 / 2 ** 31
 _ID = re.compile(r"i?\d{1,20}")
 
@@ -306,12 +308,17 @@ def _filled(values: list) -> list:
     return out
 
 
+def _power_stream(kind: str, data: list) -> dict:
+    return {"type": kind, "data": data, **({"custom": True} if kind == TRAINER_POWER else {})}
+
+
 def build_streams(base_time: list, base_start: float, partner: Track, offset: int, *,
-                  trainer_power: bool = False) -> tuple[list[dict], list[dict], dict]:
+                  trainer_power: bool = False, power_type: str = POWER2) -> tuple[list[dict], list[dict], dict]:
     """The virtual ride's streams on the Garmin activity's time axis.
 
     Distance starts at 0 with the Garmin recording; before the virtual ride and after it, position,
-    elevation and distance hold, speed is 0. Returns (built-in streams, custom streams, stats).
+    elevation and distance hold, speed is 0. Returns (built-in streams, trainer power, stats) – the
+    trainer power as `power_type`: Power2, or the custom stream TrainerPower.
     """
     ts = partner.ts
     s = partner.series
@@ -349,10 +356,10 @@ def build_streams(base_time: list, base_start: float, partner: Track, offset: in
     if alt:
         builtin.append({"type": "altitude", "data": out["altitude"]})
     builtin.append({"type": "latlng", "data": out["lat"], "data2": out["lng"]})
-    custom = ([{"type": TRAINER_POWER, "custom": True, "data": out[TRAINER_POWER]}]
-              if trainer_power and any(v is not None for v in out[TRAINER_POWER]) else [])
+    power = ([_power_stream(power_type, out[TRAINER_POWER])]
+             if trainer_power and any(v is not None for v in out[TRAINER_POWER]) else [])
     points = sum(1 for t in base_time if isinstance(t, (int, float)))
-    return builtin, custom, {"points": points, "covered": covered,
+    return builtin, power, {"points": points, "covered": covered,
                              "coverage": round(covered / points, 3) if points else 0.0}
 
 
@@ -567,17 +574,26 @@ def ensure_trainer_power(intervals: Any) -> bool:
     return True
 
 
-def _write(base_id: str, builtin: list[dict], custom: list[dict], intervals: Any) -> dict:
+def _power_type(base: dict, state: dict | None = None) -> str:
+    """Power2 – unless the Garmin ride has a Power2 of its own (two power meters on the head unit,
+    from its file): that one stays, and trainer power goes into the custom stream TrainerPower."""
+    mine = POWER2 in ((state or {}).get("streams") or [])
+    own = (len(base.get("power_field_names") or []) > 1
+           or (POWER2 in (base.get("stream_types") or []) and not mine))
+    return TRAINER_POWER if own else POWER2
+
+
+def _write(base_id: str, builtin: list[dict], power: list[dict], intervals: Any) -> dict:
     result = {"streams": intervals.put_streams(base_id, builtin)}
-    if custom:
-        # a PUT is all or nothing: the custom stream on its own, so a problem there keeps the route
+    if power:
+        # a PUT is all or nothing: trainer power on its own, so a problem there keeps the route
         try:
-            created = ensure_trainer_power(intervals)
-            result["trainer_power"] = intervals.put_streams(base_id, custom)
+            created = bool(power[0].get("custom")) and ensure_trainer_power(intervals)
+            result["trainer_power"] = intervals.put_streams(base_id, power)
             if created:
                 result["trainer_power_field"] = "created"
         except Exception as exc:
-            log.warning("Virtual merge into %s: TrainerPower not written (%s)", base_id, type(exc).__name__)
+            log.warning("Virtual merge into %s: trainer power not written (%s)", base_id, type(exc).__name__)
             result["trainer_power"] = f"failed: {type(exc).__name__}"
     return result
 
@@ -624,7 +640,7 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
     if state and state.get("partner") and not state.get("forgotten") and partner_id in (None, state["partner"]):
         if "latlng" in (base.get("stream_types") or []) and not recheck:
             out = {**plan, "outcome": "already_merged", "partner": state["partner"]}
-            if power_merged and _powerless(state):
+            if power_merged and _power_todo(state):
                 out["trainer_power"] = add_trainer_power(base_id, intervals, store, apply=apply, base=base)
             if delete_merged and _undeleted(state):
                 out["delete"] = delete_merged_partner(base_id, intervals, store, apply=apply)
@@ -671,13 +687,15 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
         plan.update(offset=found["offset"], method=found["method"], r=found["r"])
     else:
         plan.update(offset=int(offset), method="given", r=None)
-    builtin, custom, stats = build_streams(base_time, base_start, track, plan["offset"], trainer_power=trainer_power)
+    power_type = _power_type(base, state)
+    builtin, power, stats = build_streams(base_time, base_start, track, plan["offset"], trainer_power=trainer_power,
+                                          power_type=power_type)
     plan["coverage"] = stats["coverage"]
     if not builtin:
         return {**plan, "outcome": "no_partner", "reason": f"{partner_id} lacks position or distance"}
     if stats["coverage"] < MIN_COVERAGE:
         return {**plan, "outcome": "short_overlap"}
-    plan["streams"] = [s["type"] for s in builtin + custom]
+    plan["streams"] = [s["type"] for s in builtin + power]
     built = (build_intervals(track.laps, base_time, base_start, plan["offset"], watts=base_track.series.get("watts"),
                              threshold=work_threshold(base)) if laps else [])
     if laps:
@@ -692,7 +710,7 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
         return plan
     save_track(store, partner_id, track, {"device": partner.get("device_name"), "base": base_id,
                                           "name": partner.get("name")})
-    plan["result"] = _write(base_id, builtin, custom, intervals)
+    plan["result"] = _write(base_id, builtin, power, intervals)
     extra: dict = {}
     if built:
         plan["laps"] = extra["laps"] = _write_laps(base_id, base, built, intervals)
@@ -702,8 +720,10 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
             plan["name"] = written_name
             if not written_name.startswith("failed"):
                 extra["name_was"] = base.get("name")
-    written = [t for t in plan["streams"] if t != TRAINER_POWER
-               or not str(plan["result"].get("trainer_power", "")).startswith("failed")]
+    power_failed = str(plan["result"].get("trainer_power", "")).startswith("failed")
+    written = [t for t in plan["streams"] if t not in (POWER2, TRAINER_POWER) or not power_failed]
+    if TRAINER_POWER in written:
+        extra["power2_own"] = True              # the Garmin ride's own Power2 stays: not offered for moving
     _save_state(store, base_id, {"partner": partner_id, "device": partner.get("device_name"),
                                  "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
                                  "coverage": stats["coverage"], "streams": written, "at": time.time(),
@@ -738,20 +758,21 @@ def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, 
     elif laps and not track.laps and not state.get("partner_deleted"):
         track.laps = file_laps(intervals, partner_id)      # a copy from before laps were kept
     base_time, base_start, base_track = _base_axis(base, intervals, base_id)
-    with_power = trainer_power and TRAINER_POWER in (state.get("streams") or [])
-    builtin, custom, stats = build_streams(base_time, base_start, track, int(state.get("offset") or 0),
-                                           trainer_power=with_power)
+    had = [t for t in (state.get("streams") or []) if t in (POWER2, TRAINER_POWER)]    # as it was written
+    builtin, power, stats = build_streams(base_time, base_start, track, int(state.get("offset") or 0),
+                                          trainer_power=trainer_power and bool(had),
+                                          power_type=had[0] if had else POWER2)
     plan["coverage"] = stats["coverage"]
     if not builtin or stats["coverage"] < MIN_COVERAGE:
         return {**plan, "outcome": "short_overlap"}
-    plan["streams"] = [s["type"] for s in builtin + custom]
+    plan["streams"] = [s["type"] for s in builtin + power]
     built = (build_intervals(track.laps, base_time, base_start, int(state.get("offset") or 0),
                              watts=base_track.series.get("watts"), threshold=work_threshold(base)) if laps else [])
     if laps:
         plan["laps"] = len(built) if built else "none: fewer than two laps"
     if not apply:
         return {**plan, "outcome": "planned"}
-    plan["result"] = _write(base_id, builtin, custom, intervals)
+    plan["result"] = _write(base_id, builtin, power, intervals)
     if built:
         plan["laps"] = _write_laps(base_id, base, built, intervals)
     _save_state(store, base_id, {**state, "reapplied": time.time()})
@@ -826,7 +847,7 @@ def _undeleted(state: dict | None) -> bool:
                 and not state.get("partner_gone") and not state.get("partner_kept"))
 
 
-def _records(store: Any, wanted: Any) -> list[dict]:
+def _records(store: Any, wanted: Any, extra: Any = None) -> list[dict]:
     found = []
     for key, raw in store.meta_items(STATE_KEY + "*"):
         base_id = key[len(STATE_KEY):]
@@ -836,7 +857,7 @@ def _records(store: Any, wanted: Any) -> list[dict]:
             continue
         if isinstance(state, dict) and _ID.fullmatch(base_id) and wanted(state):
             found.append({"base": base_id, "partner": str(state["partner"]), "device": state.get("device"),
-                          "at": state.get("at")})
+                          "at": state.get("at"), **(extra(state) if extra else {})})
     return sorted(found, key=lambda item: item.get("at") or 0)
 
 
@@ -897,26 +918,25 @@ def retry_deletes(intervals: Any, store: Any) -> int:
 # Trainer power for merges made while it was off
 # ---------------------------------------------------------------------------
 
-def _powerless(state: dict | None) -> bool:
-    return bool(state and state.get("partner") and not state.get("forgotten")
-                and TRAINER_POWER not in (state.get("streams") or []) and not state.get("no_trainer_power"))
+def _power_todo(state: dict | None) -> bool:
+    """Merged, and trainer power not (yet) in Power2: merged while that box was off, or by a beta that
+    wrote the custom stream TrainerPower (0.13.0b2-b4) – except where the Garmin ride has a Power2 of
+    its own, or the virtual ride gives no power."""
+    if not (state and state.get("partner") and not state.get("forgotten")) or state.get("no_trainer_power"):
+        return False
+    streams = state.get("streams") or []
+    return POWER2 not in streams and not (TRAINER_POWER in streams and state.get("power2_own"))
 
 
-def powerless(store: Any) -> list[dict]:
-    """Merges without the stream TrainerPower – made while that box was off. From the bridge's own
-    records, no request: what the page offers to complete."""
-    return _records(store, _powerless)
+def power_todo(store: Any) -> list[dict]:
+    """Merges without trainer power in Power2 (`custom`: it is in the custom stream TrainerPower). From
+    the bridge's own records, no request: what the page offers to complete."""
+    return _records(store, _power_todo, lambda state: {"custom": TRAINER_POWER in (state.get("streams") or [])})
 
 
-def add_trainer_power(base_id: str, intervals: Any, store: Any, *, apply: bool, base: dict | None = None,
-                      field_checked: bool = False) -> str:
-    """The virtual ride's power for an earlier merge – only when asked for (the page's button,
-    `merge-virtual … --trainer-power`), never because the box was ticked later. From the copy of the
-    virtual ride the bridge kept, so one deleted since is no obstacle; the stream TrainerPower alone is
-    written, the route stays as it is. A virtual ride without power is noted and not offered again."""
-    state = merge_state(store, base_id)
-    if not _powerless(state):
-        return "nothing to add"
+def _copy_power(base_id: str, base: dict, state: dict, intervals: Any, store: Any) -> tuple[list | None, str]:
+    """The virtual ride's power on the Garmin activity's time axis, from the copy the bridge kept (so one
+    deleted since is no obstacle) or, without a copy, from Intervals; (None, why) when there is none."""
     partner_id = str(state["partner"])
     track = load_track(store, partner_id)
     if track is None and not state.get("partner_deleted"):
@@ -929,31 +949,65 @@ def add_trainer_power(base_id: str, intervals: Any, store: Any, *, apply: bool, 
             partner["id"] = partner_id
             track = _partner_track(partner, intervals, store)
     if track is None or not track.has("watts"):
-        why = "no copy of the virtual ride" if track is None else "the virtual ride has no power"
-        if apply:
-            _save_state(store, base_id, {**state, "no_trainer_power": why})
-        return f"none: {why}"
+        return None, "no copy of the virtual ride" if track is None else "the virtual ride has no power"
+    base_time, base_start, _ = _base_axis(base, intervals, base_id)
+    _, power, _ = build_streams(base_time, base_start, track, int(state.get("offset") or 0), trainer_power=True)
+    return (power[0]["data"], "") if power else (None, "no power where the two rides overlap")
+
+
+def _stream_data(intervals: Any, activity_id: str, kind: str) -> list | None:
+    for s in intervals.streams(activity_id, [kind]):
+        values = s.get("data") or [] if isinstance(s, dict) and s.get("type") == kind else []
+        if any(isinstance(v, (int, float)) for v in values):
+            return list(values)
+    return None
+
+
+def add_trainer_power(base_id: str, intervals: Any, store: Any, *, apply: bool, base: dict | None = None) -> str:
+    """Trainer power into Power2 for an earlier merge – only when asked for (the page's button,
+    `merge-virtual … --trainer-power`), never because the box was ticked later; the route stays as it is.
+
+    Merged while trainer power was off: the power from the copy of the virtual ride (`added`). Merged
+    by 0.13.0b2-b4, which wrote the custom stream TrainerPower: that stream's values go into Power2 and
+    the custom stream is emptied, which removes it – one PUT, so it is both or neither (`moved`). A Garmin
+    ride with a Power2 of its own keeps it; trainer power then goes into (or stays in) TrainerPower. A
+    virtual ride without power is noted and not offered again."""
+    state = merge_state(store, base_id)
+    if not _power_todo(state):
+        return "nothing to add"
+    moving = TRAINER_POWER in (state.get("streams") or [])
     if base is None:
         base = intervals.activity(base_id)
     if "latlng" not in (base.get("stream_types") or []):
         return "not now: a reprocess took the route out; the next run writes it again"
-    base_time, base_start, _ = _base_axis(base, intervals, base_id)
-    _, custom, _ = build_streams(base_time, base_start, track, int(state.get("offset") or 0), trainer_power=True)
-    if not custom:
-        why = "no power where the two rides overlap"
+    kind = _power_type(base, state)
+    if kind == TRAINER_POWER and moving:
         if apply:
-            _save_state(store, base_id, {**state, "no_trainer_power": why})
-        return f"none: {why}"
+            _save_state(store, base_id, {**state, "power2_own": True})
+        return "kept: the Garmin ride has a Power2 of its own; trainer power stays in TrainerPower"
+    data = _stream_data(intervals, base_id, TRAINER_POWER) if moving else None
+    if data is None:
+        data, why = _copy_power(base_id, base, state, intervals, store)
+        if data is None:
+            if apply:
+                _save_state(store, base_id, {**state, "no_trainer_power": why})
+            return f"none: {why}"
     if not apply:
         return "planned"
-    if not field_checked:
+    body = [_power_stream(kind, data)]
+    if moving:
+        body.append({"type": TRAINER_POWER, "custom": True, "data": [None] * len(data)})   # emptied = removed
+    elif kind == TRAINER_POWER:
         ensure_trainer_power(intervals)
-    intervals.put_streams(base_id, custom)
-    _save_state(store, base_id, {**state, "streams": [*(state.get("streams") or []), TRAINER_POWER],
-                                 "trainer_power_added": time.time()})
-    log.info("Virtual merge: trainer power of %s added to %s (merged while trainer power was off)",
-             partner_id, base_id)
-    return "added"
+    intervals.put_streams(base_id, body)
+    new = {**state, "streams": [t for t in state.get("streams") or [] if t != TRAINER_POWER] + [kind],
+           ("trainer_power_moved" if moving else "trainer_power_added"): time.time()}
+    if kind == TRAINER_POWER:
+        new["power2_own"] = True
+    _save_state(store, base_id, new)
+    log.info("Virtual merge: trainer power of %s %s %s on %s", state["partner"],
+             "moved from TrainerPower into" if moving else "added as", "Power2" if kind == POWER2 else kind, base_id)
+    return "moved" if moving else "added"
 
 
 # ---------------------------------------------------------------------------
@@ -1026,7 +1080,7 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
             continue
         iid = str(item.get("id") or "")
         known = merge_state(store, iid) if _ID.fullmatch(iid) else None
-        earlier = (delete_merged and _undeleted(known)) or (power_merged and power and _powerless(known))
+        earlier = (delete_merged and _undeleted(known)) or (power_merged and power and _power_todo(known))
         if not earlier and not due(item, listed, store):
             continue
         try:
@@ -1053,10 +1107,10 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         elif outcome == "already_merged" and out.get("delete") == "planned":
             log.info("DRY-RUN would delete %s: its route went into %s earlier", out["partner"], iid)
         power_added = str(out.get("trainer_power") or "")
-        if power_added in ("added", "planned"):
+        if power_added in ("added", "moved", "planned"):
             count("vmerge_trainer_power_" + power_added)
-        elif power_added.startswith("none"):
-            count("vmerge_trainer_power_none")
+        elif power_added.startswith(("none", "kept")):
+            count("vmerge_trainer_power_" + power_added.split(":")[0])
         deleted = str(out.get("delete") or "")
         if deleted == "deleted":
             count("vmerge_deleted")

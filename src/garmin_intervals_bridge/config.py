@@ -379,7 +379,7 @@ class Settings:
     swap_method: str = "replace"
     swap_hours: int = 48
     virtual_merge: bool = False                 # a virtual ride's route into the Garmin recording (vmerge.py)
-    virtual_merge_trainer_power: bool = False   # ... and its power as the custom stream TrainerPower
+    virtual_merge_trainer_power: bool = False   # ... and its power as Power2 (Intervals' second power stream)
     virtual_merge_delete: bool = False          # ... and the virtual ride deleted once its route is in
     virtual_merge_name: bool = False            # ... and its name on the Garmin activity
     virtual_merge_laps: bool = False            # ... and its laps as the Garmin activity's intervals
