@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.13.1 — 2026-12-08
+
+A ride that came into Intervals through Strava no longer stops the uploads around it.
+
+### Fixed
+
+- **Rides imported from Strava stopped every upload of the period** (thanks Maryka_Sennema): Intervals hands
+  out an activity that came in through Strava without its start time (Strava's terms), and the bridge, unable
+  to rule out a copy, stopped before each upload – not only the one beside that ride, every Garmin activity
+  of the period failed with `ValueError`. *The past → Indoor Garmin rides next to a virtual ride* failed for
+  every ride as soon as one Strava import lay in the chosen period; upload mode did the same while one lay in
+  its window. Now the Strava ride's local start is compared with the Garmin activity's: within three minutes
+  it is a copy and nothing is uploaded, as with every other copy; otherwise it is no reason to stop.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app. Activities that failed this way are
+due again after the update: run *The past* again for the same period.
+
 ## 0.13.0 — 2026-12-08
 
 Zwift, MyWhoosh, Rouvy … and the Garmin recording of the same trainer session become one activity: the route
