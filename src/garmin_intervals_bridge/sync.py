@@ -91,12 +91,16 @@ _time = parse_utc
 def activity_match(garmin: dict, remote: list[dict], tolerance_seconds: int = 180) -> dict | None:
     """Conservative safeguard: a remote activity starting near Garmin's UTC start
     blocks automatic upload even if metadata are missing or sport differs.
+
+    An activity imported from Strava comes from the API as a stub (Strava's terms): no UTC start, no
+    external ID, only the local start – compared with Garmin's local start, the same wall clock.
     """
     gid = str(garmin.get("activityId", ""))
     gt = _time(garmin.get("startTimeGMT"), garmin_gmt=True)
     if gt is None:
         # No reliable timestamp means we cannot prove absence of duplicates.
         raise ValueError("Garmin activity lacks startTimeGMT; refusing automatic upload")
+    local = _time(garmin.get("startTimeLocal"), garmin_gmt=True)     # naive wall clock, read as UTC on both sides
     for item in remote:
         if not isinstance(item, dict):
             continue
@@ -105,8 +109,13 @@ def activity_match(garmin: dict, remote: list[dict], tolerance_seconds: int = 18
             return item
         it = _time(item.get("start_date"), garmin_gmt=True)
         if not it and not external:
-            # Unknown start data => absence of duplicates cannot be established.
-            raise ValueError("Intervals returned an activity without usable UTC start/external ID")
+            stub = _time(item.get("start_date_local"), garmin_gmt=True)
+            if stub is None or local is None:
+                # Unknown start data => absence of duplicates cannot be established.
+                raise ValueError("Intervals returned an activity without usable UTC start/external ID")
+            if abs((stub - local).total_seconds()) <= tolerance_seconds:
+                return item
+            continue
         if it and abs((it - gt).total_seconds()) <= tolerance_seconds:
             return item
     return None
