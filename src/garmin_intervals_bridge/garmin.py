@@ -11,6 +11,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from .fit import extract_original_fit
 
 log = logging.getLogger(__name__)
@@ -128,6 +130,76 @@ def _is_transient(exc: BaseException) -> bool:
         return code >= 500
     return any((not type(e).__name__.startswith("GarminConnect") and _TRANSIENT_NAMES.search(type(e).__name__))
                or _TRANSIENT_TEXT.search(str(e)) for e in _chain(exc))
+
+
+# 09.12.2026 (forum PM, kilka, Docker): garminconnect logs every failed request with its whole traceback,
+# 25 lines for one read timeout, ahead of the bridge's own line about it. A timeout, a broken connection or a
+# 5xx is the line's or the server's, and the bridge reads again on its own schedule: one line with the reason
+# instead. --verbose keeps the traceback; anything else (a bug, an answer the library can't read) keeps it too.
+_HOST = re.compile(r"host='([^']+)'|https?://([^/\s:?'\"]+)")
+_TIMEOUT_SECONDS = re.compile(r"(?:read|connect) timeout=([\d.]+)")
+_SSL_CODE = re.compile(r"\[SSL: ([A-Z_]+)\]")
+_BROKEN = ((re.compile(r"Failed to resolve|Name or service not known|name resolution|getaddrinfo failed"
+                       r"|nodename nor servname"), "{host} could not be looked up (DNS)"),
+           (re.compile(r"Connection refused"), "{host} refused the connection"),
+           (re.compile(r"Network is unreachable|No route to host"), "no route to {host} (network unreachable)"),
+           (re.compile(r"Connection reset|Connection aborted|RemoteDisconnected|without response|EOF occurred"),
+            "{host} dropped the connection"))
+
+
+def network_reason(exc: BaseException) -> str | None:
+    """A request that failed on the way or at the server – a timeout, a connection that broke or never came,
+    a 5xx – in a few words with the host; None for anything else. Never the URL: its query holds dates and
+    IDs, and the line goes into forum posts."""
+    chain = list(_chain(exc))
+    text = " ".join(str(e) for e in chain)
+    found = _HOST.search(text)
+    host = (found.group(1) or found.group(2)) if found else "Garmin"
+    seconds = _TIMEOUT_SECONDS.search(text)
+    within = f" within {float(seconds.group(1)):g} s" if seconds else ""
+    if any(isinstance(e, requests.exceptions.ConnectTimeout) for e in chain):
+        return f"no connection to {host}{within} (connect timeout)"
+    if any(isinstance(e, requests.exceptions.Timeout) for e in chain):
+        return f"no answer from {host}{within} (read timeout)"
+    if any(isinstance(e, requests.exceptions.ConnectionError) for e in chain):
+        if any(isinstance(e, requests.exceptions.SSLError) for e in chain):
+            code = _SSL_CODE.search(text)
+            return f"TLS error with {host}" + (f" ({code.group(1)})" if code else "")
+        for pattern, words in _BROKEN:
+            if pattern.search(text):
+                return words.format(host=host)
+        return f"connection to {host} failed ({type(chain[-1]).__name__})"
+    code = _status_code(exc)
+    if code is not None and code >= 500:
+        return f"{host} answered HTTP {code}"
+    return None
+
+
+class _OneLineNetworkErrors(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not (record.exc_info and record.exc_info[1]) or logging.getLogger().isEnabledFor(logging.DEBUG):
+            return True
+        reason = network_reason(record.exc_info[1])
+        if reason is None:
+            return True
+        record.msg = f"{record.getMessage()}: {reason}; --verbose shows the traceback"
+        record.args = ()
+        record.exc_info = record.exc_text = None
+        if record.levelno > logging.WARNING:          # handled: the bridge reads again, nothing to fix here
+            record.levelno, record.levelname = logging.WARNING, logging.getLevelName(logging.WARNING)
+        return True
+
+
+GARMIN_REQUEST_LOG = "garminconnect.api._common"     # where garminconnect 0.3 logs a failed request
+
+
+def _one_line_network_errors() -> None:
+    library = logging.getLogger(GARMIN_REQUEST_LOG)
+    if not any(isinstance(f, _OneLineNetworkErrors) for f in library.filters):
+        library.addFilter(_OneLineNetworkErrors())
+
+
+_one_line_network_errors()
 
 
 # Source snapshot: all available fields are retained in a *local* JSON archive.

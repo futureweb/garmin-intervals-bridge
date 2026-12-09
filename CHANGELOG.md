@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A Garmin request that timed out is one line in the log** (thanks kilka): the Garmin library logged every
+  failed request with its whole traceback – some 25 lines for one read timeout – ahead of the bridge's own line
+  about it. A timeout, a broken or refused connection, a name that doesn't resolve or a 5xx from Garmin is now
+  one warning with the reason and the host, e.g. `Network error during API call path=…: no answer from
+  connectapi.garmin.com within 15 s (read timeout)`. The bridge reads again on its own, as before. `--verbose`
+  still logs the whole traceback, and every other error keeps its traceback anyway.
+
 ## 0.13.1 — 2026-12-08
 
 A ride that came into Intervals through Strava no longer stops the uploads around it.
