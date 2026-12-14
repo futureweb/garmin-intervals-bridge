@@ -410,6 +410,24 @@ def test_the_virtual_ride_is_deleted_after_the_merge_and_its_workout_moves_over(
     st.close()
 
 
+class OnlyAskedFields(Intervals):
+    """Like Intervals' list: an activity comes back with the fields asked for, nothing else."""
+
+    def activities(self, start, end, fields=None, limit=None):
+        rows = super().activities(start, end, fields, limit)
+        return [{k: v for k, v in row.items() if k in fields} for row in rows] if fields else rows
+
+
+def test_the_workout_moves_over_when_the_virtual_ride_was_found_in_the_list(tmp_path):
+    r = Ride()
+    i, st = OnlyAskedFields(r), Store(tmp_path)
+    i.objs["i200"]["paired_event_id"] = 55
+    out = merge_activity("i100", i, st, apply=True, delete_partner=True)
+    assert out["delete"] == "deleted" and i.deleted == ["i200"]
+    assert ("i100", {"paired_event_id": 55}) in i.updates
+    st.close()
+
+
 def test_a_virtual_ride_with_comments_stays_and_is_not_offered_again(tmp_path):
     r, i, st = setup(tmp_path)
     i.comments["i200"] = [{"content": "nice"}]

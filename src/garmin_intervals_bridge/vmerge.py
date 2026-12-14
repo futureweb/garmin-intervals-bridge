@@ -36,9 +36,10 @@ from .times import parse_utc
 log = logging.getLogger(__name__)
 
 RIDE_TYPES = ("Ride", "VirtualRide")
-# what the activity list has to carry for the pairing (a poll asks for less)
+# what the activity list has to carry for the pairing (a poll asks for less), and the planned workout
+# the virtual ride is paired with, which moves to the Garmin activity before the virtual ride is deleted
 LIST_FIELDS = ["id", "name", "start_date", "elapsed_time", "moving_time", "type", "source", "device_name",
-               "stream_types", "external_id"]
+               "stream_types", "external_id", "paired_event_id"]
 BASE_STREAMS = ["time", "watts", "cadence", "heartrate"]
 PARTNER_STREAMS = ["time", "watts", "cadence", "heartrate", "distance", "velocity_smooth", "altitude", "latlng"]
 WRITTEN = ["distance", "velocity_smooth", "altitude", "latlng"]
