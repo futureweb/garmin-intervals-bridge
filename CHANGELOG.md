@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.13.2 — 2026-12-14
+
+A merged virtual ride no longer takes its planned workout with it when it is deleted.
+
+### Fixed
+
+- **The planned workout lost its pairing when the virtual ride was deleted**: Intervals often pairs the planned
+  workout with the virtual ride, because Zwift or MyWhoosh uploads it first. Before deleting the virtual ride
+  (`BRIDGE_VIRTUAL_MERGE_DELETE=true`), the bridge is meant to pair the workout with the Garmin activity – but it
+  read the virtual ride from the activity list without the pairing, so nothing was moved and the workout stood
+  alone on the calendar again. The pairing now moves over before the delete. Rides merged before the update keep
+  the unpaired workout: pair it with the Garmin activity once in Intervals.
 
 ### Changed
 
@@ -10,6 +21,11 @@
   one warning with the reason and the host, e.g. `Network error during API call path=…: no answer from
   connectapi.garmin.com within 15 s (read timeout)`. The bridge reads again on its own, as before. `--verbose`
   still logs the whole traceback, and every other error keeps its traceback anyway.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app.
 
 ## 0.13.1 — 2026-12-08
 
