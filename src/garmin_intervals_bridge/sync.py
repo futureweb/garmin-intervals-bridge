@@ -795,7 +795,7 @@ def sync_activities(settings: Settings, garmin: Any, intervals: Any, store: Stor
                             gid, _error_name(exc), attempts)
     if metrics["uploaded"] or (catch_up and not date_range):     # a backfill merges what it brought too
         vmerge.merge_pass(settings, intervals, store, start - timedelta(days=1), current + timedelta(days=1),
-                          apply=apply, metrics=metrics)
+                          apply=apply, metrics=metrics, garmin=garmin)
     if catch_up and not date_range and not metrics["failed"]:
         caught_up(store, "activities")                 # a failed one keeps the window: retried in it
     return metrics
@@ -938,7 +938,7 @@ def sync_enrich(settings: Settings, garmin: Any, intervals: Any, store: Store, *
         _retry_overdue(garmin, intervals, store, metrics, listed, mappings, apply=apply)
         _complete_marked_summaries(garmin, intervals, store, metrics, listed, apply=apply)
         vmerge.merge_pass(settings, intervals, store, start - timedelta(days=1), current + timedelta(days=1),
-                          apply=apply, metrics=metrics)
+                          apply=apply, metrics=metrics, garmin=garmin)
         store.set_meta("activity_scan")
         if catch_up:
             caught_up(store, "activities")             # gone through; a failed one is retried by its id
@@ -1783,5 +1783,5 @@ def watch_once(settings: Settings, garmin: Any, intervals: Any, store: Store, *,
                      sorted(result["fields"]["writes"]), [w["type"] for w in result["streams"]["writes"]])
     if metrics["new"]:                 # a Garmin ride or a virtual one arrived: either may complete a pair
         vmerge.merge_pass(settings, intervals, store, current - timedelta(days=2), current + timedelta(days=1),
-                          apply=apply, metrics=metrics)
+                          apply=apply, metrics=metrics, garmin=garmin)
     return metrics

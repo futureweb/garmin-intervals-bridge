@@ -140,6 +140,13 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--laps", action="store_true",
                        help="The virtual ride's laps as the Garmin activity's intervals, never over intervals "
                             "edited by hand (default: BRIDGE_VIRTUAL_MERGE_LAPS)")
+    merge.add_argument("--garmin", action="store_true",
+                       help="Also correct distance, speed and elevation on the Garmin Connect activity, from the "
+                            "merged ride (default for the scheduled runs: BRIDGE_VIRTUAL_MERGE_GARMIN); given here, "
+                            "also for earlier merges, older ones too – never one edited on Garmin Connect; needs "
+                            "the Garmin sign-in")
+    merge.add_argument("--garmin-undo", action="store_true",
+                       help="Put Garmin's values from before the bridge's correction back (dry run unless --apply)")
     merge.add_argument("--recheck", action="store_true", help="Write it again although the route is there")
     merge.add_argument("--forget", action="store_true",
                        help="Leave this activity alone from now on – after undoing the merge with Intervals' "
@@ -1256,11 +1263,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -> int:
-    """`merge-virtual`: Intervals only, no Garmin sign-in."""
+    """`merge-virtual`: Intervals only, no Garmin sign-in – except with --garmin / --garmin-undo."""
     from types import SimpleNamespace
 
-    from . import vmerge
+    from . import vmerge, vmerge_garmin
     intervals = IntervalsClient(settings.intervals_api_key, settings.intervals_athlete_id)
+    garmin = (_source(settings, store, intervals, apply=args.apply)
+              if args.garmin or args.garmin_undo else None)
     power = args.trainer_power or settings.virtual_merge_trainer_power
     delete = args.delete or settings.virtual_merge_delete
     name = args.name or settings.virtual_merge_name
@@ -1273,12 +1282,17 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
         out: dict = {}
         vmerge.merge_pass(SimpleNamespace(virtual_merge=True, virtual_merge_trainer_power=power,
                                           virtual_merge_delete=delete, virtual_merge_name=name,
-                                          virtual_merge_laps=laps),
+                                          virtual_merge_laps=laps, virtual_merge_garmin=args.garmin),
                           intervals, store, start, end, apply=args.apply, metrics=out, delete_merged=args.delete,
-                          power_merged=args.trainer_power)
+                          power_merged=args.trainer_power, garmin=garmin, garmin_days=None, garmin_again=True)
         print(json.dumps({"apply": args.apply, "from": str(start), "to": str(end), "result": out}, indent=2))
-        return 0 if not out.get("vmerge_failed") else 1
+        return 0 if not any(out.get(k) for k in ("vmerge_failed", "vmerge_garmin_failed",
+                                                  "vmerge_garmin_no_sign_in")) else 1
     iid = intervals_id_of(args.activity, store, intervals)
+    if args.garmin_undo:
+        out = vmerge_garmin.undo(iid, garmin, store, apply=args.apply)
+        print(json.dumps(out, indent=2, default=str))
+        return 0 if out["outcome"] in ("planned", "undone", "nothing to undo") and not out.get("refused") else 1
     if args.forget:
         was = vmerge.forget(store, iid)
         print(json.dumps({"intervals_id": iid, "forgotten": was,
@@ -1290,7 +1304,19 @@ def _merge_virtual(args: argparse.Namespace, settings: Settings, store: Store) -
                                 offset=args.offset, trainer_power=power, delete_partner=delete,
                                 delete_merged=args.delete, recheck=args.recheck, name=name, laps=laps,
                                 power_merged=args.trainer_power)
+    if args.garmin and out["outcome"] == "already_merged":
+        try:
+            out["garmin"] = vmerge_garmin.correct(iid, intervals, garmin, store, apply=args.apply, again=True)
+        except Exception as exc:                # the merge's result is printed all the same
+            out["garmin"] = {"outcome": "failed", "error": type(exc).__name__}
+    elif args.garmin and out["outcome"] in ("merged", "reapplied"):
+        out["garmin"] = {"outcome": "not_now", "reason": "merged just now: run it again in a minute, once "
+                                                         "Intervals has recalculated the ride"}
     print(json.dumps(out, indent=2, default=str))
+    fixed = out.get("garmin") or {}
+    if fixed.get("refused") or (out["outcome"] == "already_merged"
+                                and fixed.get("outcome") in ("no_sign_in", "not_now", "failed")):
+        return 1
     return 0 if out["outcome"] in ("planned", "merged", "reapplied", "already_merged") and \
         out.get("delete") != "delete_failed" and not str(out.get("trainer_power", "")).startswith("not now") else 1
 

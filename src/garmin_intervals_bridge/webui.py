@@ -788,6 +788,7 @@ class UI:
                                + (["trainer power (Power2)"] if settings.virtual_merge_trainer_power else [])
                                + (["its name"] if settings.virtual_merge_name else [])
                                + (["its laps"] if settings.virtual_merge_laps else [])
+                               + (["corrected on Garmin Connect"] if settings.virtual_merge_garmin else [])
                                + (["the virtual ride deleted"] if settings.virtual_merge_delete else []))),
                     ("New activities", self._schedule(settings)),
                     ("Alerts", ", ".join(alerts.channels(settings)) or "none (BRIDGE_ALERT_EMAIL, BRIDGE_NTFY_URL)")]
@@ -829,6 +830,10 @@ class UI:
                  + box("virtual_merge_laps", "… and the virtual ride's laps as the intervals (a workout player marks "
                                              "every step; never over intervals you edited)",
                        settings.virtual_merge_laps)
+                 + box("virtual_merge_garmin", "… and correct distance, speed and elevation on Garmin Connect too "
+                                               "(the one thing the bridge ever writes there; never a ride edited "
+                                               "there, never a delete; needs the Garmin sign-in)",
+                       settings.virtual_merge_garmin)
                  + box("virtual_merge_delete", "… and delete the virtual ride once its route is in, else Intervals "
                                                "counts the session's load twice (never one with comments; from the "
                                                "next merge on)",
@@ -1077,6 +1082,7 @@ class UI:
                           ("virtual_merge_trainer_power", "BRIDGE_VIRTUAL_MERGE_TRAINER_POWER"),
                           ("virtual_merge_name", "BRIDGE_VIRTUAL_MERGE_NAME"),
                           ("virtual_merge_laps", "BRIDGE_VIRTUAL_MERGE_LAPS"),
+                          ("virtual_merge_garmin", "BRIDGE_VIRTUAL_MERGE_GARMIN"),
                           ("virtual_merge_delete", "BRIDGE_VIRTUAL_MERGE_DELETE")):
             values[name] = "true" if form.get(key) == "1" else "false"
         values["BRIDGE_SWAP_METHOD"] = "upload" if form.get("swap_method") == "upload" else "replace"

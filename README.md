@@ -254,8 +254,9 @@ bridge puts the device's original into Intervals instead of the filtered file. I
 then holds the complete file: every custom field and stream is computed by Intervals
 itself, and *Reprocess file* keeps them. No polling of Garmin (one original download per
 new activity), and with the bridge down the copy simply stays and is completed or
-swapped later. Nothing on Garmin Connect is touched (the bridge only ever reads from
-Garmin). Two methods, `BRIDGE_SWAP_METHOD`:
+swapped later. Nothing on Garmin Connect is touched (the bridge reads from Garmin; the only
+thing it ever writes there is the corrected values of a merged virtual ride, and only with
+`BRIDGE_VIRTUAL_MERGE_GARMIN`). Two methods, `BRIDGE_SWAP_METHOD`:
 
 - `replace` (the default): the original goes into **the same activity** (Intervals'
   *replace file*, `POST /activity/{id}/file`). Same id and link; name, description,
@@ -297,7 +298,10 @@ clock does not matter. Optionally the trainer's power as *Power2*, Intervals' se
 (`BRIDGE_VIRTUAL_MERGE_TRAINER_POWER`), the virtual ride's name (`BRIDGE_VIRTUAL_MERGE_NAME`), its laps
 as the intervals (`BRIDGE_VIRTUAL_MERGE_LAPS`), and the virtual ride deleted afterwards so its load is
 not counted twice (`BRIDGE_VIRTUAL_MERGE_DELETE`, never one with comments; for merges from then on –
-those before, *Settings* lists with a button). Details: [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
+those before, *Settings* lists with a button). And optionally the merged distance, speed and elevation
+on the Garmin Connect activity too, the way Garmin Connect's *Edit* does (`BRIDGE_VIRTUAL_MERGE_GARMIN`,
+needs the Garmin sign-in; never a ride edited there, never a delete or an upload). Details:
+[docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md).
 
 ## Wellness
 
@@ -384,7 +388,7 @@ The official sync does not pass gear to Intervals. The bridge keeps each
 activity's gear (bike, shoes, skis …) in its archive anyway, so `gear` puts it
 on the Intervals activities **without a single Garmin request**. Intervals
 then counts distance, time and its gear reminders itself, and a bike's
-components follow the bike. The bridge never writes to Garmin and never
+components follow the bike. The bridge never writes gear to Garmin and never
 removes gear from Intervals.
 
 ```bash
@@ -729,6 +733,7 @@ win. Relative paths in a settings file count from its folder.
 | `BRIDGE_VIRTUAL_MERGE_NAME` | `false` | `true`: the Garmin activity takes the virtual ride's name instead of Garmin's ("Indoor Cycling") |
 | `BRIDGE_VIRTUAL_MERGE_LAPS` | `false` | `true`: the virtual ride's laps (a workout player marks every step) as the Garmin activity's intervals; never over intervals you edited |
 | `BRIDGE_VIRTUAL_MERGE_DELETE` | `false` | `true`: delete the virtual ride once its route is in – else Intervals counts the session's load twice; never one with comments |
+| `BRIDGE_VIRTUAL_MERGE_GARMIN` | `false` | `true`: the merged distance, speed and elevation on the Garmin Connect activity too, the way Garmin Connect's *Edit* does – the one thing the bridge writes on Garmin Connect; never a ride edited there, never a delete; needs the Garmin sign-in ([docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md#on-garmin-connect-too)) |
 | `BRIDGE_OPTIONS_FILE` | `/data/options.json` | A Home Assistant app's form, read when there is no settings file (its keys: `home-assistant/config.yaml`) |
 | `BRIDGE_INTERVALS_NOTES` | `true` | When Garmin's session ends and a new `login` is needed, a bridge running with `--apply` puts one note in your Intervals calendar (once per episode, never deleted by the bridge); `false` turns it off |
 

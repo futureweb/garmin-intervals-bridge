@@ -13,8 +13,9 @@ on the clocks alone: a head unit kept indoors for weeks drifts by seconds.
 
 Optional, each behind its own setting: the virtual ride's power as Intervals' second power stream
 "Power2" (power meter against trainer, as from a head unit recording two meters), its name, its laps
-as the Garmin activity's intervals (a workout player marks every step), and deleting the virtual ride
-once its route is on the Garmin activity – otherwise Intervals counts the session's load twice.
+as the Garmin activity's intervals (a workout player marks every step), deleting the virtual ride
+once its route is on the Garmin activity – otherwise Intervals counts the session's load twice – and
+the merged distance, speed and elevation on the Garmin Connect activity too (vmerge_garmin.py).
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from typing import Any
 from .fit import FIT_EPOCH, decode_fit
 from .intervals import rate_limited
 from .times import parse_utc
+from .vmerge_garmin import AUTO_DAYS as GARMIN_DAYS
 
 log = logging.getLogger(__name__)
 
@@ -725,6 +727,9 @@ def merge_activity(base_id: str, intervals: Any, store: Any, *, apply: bool, lis
     written = [t for t in plan["streams"] if t not in (POWER2, TRAINER_POWER) or not power_failed]
     if TRAINER_POWER in written:
         extra["power2_own"] = True              # the Garmin ride's own Power2 stays: not offered for moving
+    distance = next((v for v in reversed(builtin[0]["data"]) if isinstance(v, (int, float))), None)
+    if distance is not None:
+        extra["distance"] = distance         # what Intervals' distance becomes once it has recalculated
     _save_state(store, base_id, {"partner": partner_id, "device": partner.get("device_name"),
                                  "offset": plan["offset"], "method": plan["method"], "r": plan["r"],
                                  "coverage": stats["coverage"], "streams": written, "at": time.time(),
@@ -776,7 +781,9 @@ def _reapply(base_id: str, base: dict, state: dict, intervals: Any, store: Any, 
     plan["result"] = _write(base_id, builtin, power, intervals)
     if built:
         plan["laps"] = _write_laps(base_id, base, built, intervals)
-    _save_state(store, base_id, {**state, "reapplied": time.time()})
+    distance = next((v for v in reversed(builtin[0]["data"]) if isinstance(v, (int, float))), None)
+    _save_state(store, base_id, {**state, "reapplied": time.time(),
+                                 **({"distance": distance} if distance is not None else {})})
     log.info("Virtual merge: %s written into %s again (its streams were rebuilt)", partner_id, base_id)
     return {**plan, "outcome": "reapplied"}
 
@@ -1052,10 +1059,13 @@ def due(item: dict, listed: list[dict], store: Any) -> bool:
 
 
 def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: Any, *, apply: bool,
-               metrics: dict, delete_merged: bool = False, power_merged: bool = False) -> None:
+               metrics: dict, delete_merged: bool = False, power_merged: bool = False, garmin: Any = None,
+               garmin_days: int | None = GARMIN_DAYS, garmin_again: bool = False) -> None:
     """The scheduled part (BRIDGE_VIRTUAL_MERGE=true): every Garmin ride in the window with a
-    virtual ride alongside, and every merged one whose streams a reprocess rebuilt. Problems are
-    logged and counted; they never fail the run they are part of."""
+    virtual ride alongside, and every merged one whose streams a reprocess rebuilt – then, with
+    BRIDGE_VIRTUAL_MERGE_GARMIN and a `garmin` source, the merged values on Garmin Connect (of rides
+    merged in an earlier run: Intervals recalculates a merged ride after the write). Problems are logged
+    and counted; they never fail the run they are part of."""
     if not getattr(settings, "virtual_merge", False):
         return
     delete = bool(getattr(settings, "virtual_merge_delete", False))
@@ -1066,6 +1076,7 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
     def count(key: str, n: int = 1) -> None:
         if n:
             metrics[key] = metrics.get(key, 0) + n
+    written: set[str] = set()              # merged in this run: Intervals recalculates them after the write
     try:
         if delete and apply:
             count("vmerge_deleted", retry_deletes(intervals, store))
@@ -1096,6 +1107,8 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
             continue
         outcome = out["outcome"]
         count(f"vmerge_{outcome}")
+        if outcome in ("merged", "reapplied"):
+            written.add(iid)
         if outcome in ("unaligned", "short_overlap", "no_partner") and out.get("partner"):
             store.set_meta(SKIP_KEY + iid, str(out["partner"]))
             why = (out.get("reason") or ("no signal lines them up" if outcome == "unaligned"
@@ -1119,3 +1132,8 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
             count("vmerge_delete_planned")
         elif deleted.startswith("kept"):
             count("vmerge_delete_kept")
+    if garmin is not None and getattr(settings, "virtual_merge_garmin", False):
+        from .vmerge_garmin import correct_pass
+        earlier = [x for x in listed if not (isinstance(x, dict) and str(x.get("id")) in written)]
+        correct_pass(intervals, garmin, store, earlier, apply=apply, metrics=metrics, days=garmin_days,
+                     again=garmin_again)

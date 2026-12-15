@@ -11,7 +11,8 @@ Where the bridge stands and where it goes. Ideas and reports:
   original put into it (*swap*, in place since Intervals' *replace file*), or the originals
   uploaded with the official import off (*upload*); one activity again after Intervals'
   *Reprocess file*. The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the
-  same session, the Garmin file untouched (*virtual merge*).
+  same session, the Garmin file untouched (*virtual merge*) – and, if wanted, its distance, speed
+  and elevation corrected on the Garmin Connect activity as well.
 - **Wellness:** the values the official integration misses, read once the watch has synced;
   the device's own wellness files and Health Snapshots; backfills of the past.
 - **More:** gear from Garmin onto the activities, ImReady4's training advice and an
@@ -54,4 +55,7 @@ you upload yourself, as the upload mode and the wellness sync do, are not data f
   Windows' Smart App Control content for free.
 - **Garmin data the device did not record.** Nothing is estimated or made up; what Garmin
   does not deliver stays empty.
-- **Deleting anything on Garmin Connect.** The bridge only ever reads from Garmin.
+- **Deleting or uploading anything on Garmin Connect.** The bridge reads from Garmin; the one thing
+  it writes there, only when switched on, is the corrected values of a merged virtual ride – what
+  Garmin Connect's *Edit* changes, never a file. A map on Garmin Connect would need the activity
+  deleted and uploaded again: Garmin's load history, badges and partner syncs would not follow.

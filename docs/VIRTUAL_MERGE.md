@@ -70,8 +70,48 @@ changed – nothing is merged into a new file – so Intervals' *Reprocess file*
   deletes them (the same checks); or `merge-virtual <id> --delete --apply`, and for a range
   `merge-virtual --from <date> --delete` (dry run first).
 
+- **`BRIDGE_VIRTUAL_MERGE_GARMIN=true`** – the merged values on the Garmin Connect activity too
+  ([below](#on-garmin-connect-too)).
+
 On the web page: *Settings*, the boxes under *Virtual rides*. In the setup the bridge asks once you
 have virtual rides in the last 90 days.
+
+## On Garmin Connect too
+
+The merge changes the activity in Intervals. Garmin Connect still shows what the head unit made of
+the trainer – on a smart trainer often a distance and speed far off (the trainer's own speed model,
+not the virtual world's), no elevation, no map. With `BRIDGE_VIRTUAL_MERGE_GARMIN=true` the bridge
+corrects that activity on Garmin Connect as well, the way Garmin Connect's own *Edit* does:
+
+| Corrected on Garmin Connect | Stays as the device recorded it |
+| --- | --- |
+| distance (Garmin then recalculates the average speed), maximum speed, elevation gain and loss, maximum and minimum elevation | the file, load, Training Effect, heart rate, power, cadence, calories, stamina, the start time, laps |
+
+- **The one write on Garmin Connect.** Otherwise the bridge only reads there. Never a file, never a
+  delete, never an upload – a map on Garmin Connect would need the activity deleted and uploaded
+  again, and Garmin's load history, badges and partner syncs would not follow it.
+- **Only a ride nobody edited.** Garmin marks an activity once it was edited; one you (or another
+  tool) edited on Garmin Connect is left alone. And only the same ride: the Garmin activity must start
+  within two minutes of the one in Intervals and last as long. Garmin refuses a negative minimum
+  elevation (a virtual world below sea level): that value is left out, and an elevation that would
+  end up below a minimum (or above a maximum) Garmin keeps from its own sensor is left out too.
+- **The name.** Garmin passes every edit on to Intervals, and Intervals then takes Garmin's name. So
+  where the two names differ, Garmin's takes the one in Intervals – the virtual ride's
+  (`BRIDGE_VIRTUAL_MERGE_NAME`) or one you gave it there – and the edit renames nothing.
+- **When:** once Intervals has recalculated the merged ride – never in the run that merged it,
+  usually with the next full run. The scheduled runs correct rides of the last 14 days; older ones by
+  hand (below). Each ride once; a write that failed is tried in three runs, and one that broke off is
+  finished from where it stopped, with Garmin's values from before kept.
+- **Checked:** read back after the write. What Garmin showed before is kept; `merge-virtual <id>
+  --garmin-undo --apply` puts it back – except a value Garmin had none of before (elevation, say),
+  and Garmin's mark that the activity was edited stays.
+- **Needs the Garmin sign-in** (direct, or hybrid): Garmin's Personal API only reads. With the key
+  alone the bridge says so once in the log and writes nothing.
+- *Reprocess file* in Intervals undoes the merge in Intervals only, not the correction on Garmin
+  Connect.
+
+Why not by hand: Garmin Connect's web page cuts the start time to the minute when you save a new
+distance there, and rounds a few values; the bridge changes only the values above.
 
 ## Garmin rides deleted in favour of the virtual ride
 
@@ -96,14 +136,19 @@ garmin-intervals-bridge merge-virtual <id> --with <virtual ride> --offset 4 --ap
 garmin-intervals-bridge merge-virtual --from 2026-10-01 --apply                       # every pair since then
 garmin-intervals-bridge merge-virtual <id> --forget                                   # leave it alone from now on
 garmin-intervals-bridge merge-virtual --from 2026-10-01 --delete                      # the virtual rides of earlier merges: dry run
+garmin-intervals-bridge merge-virtual <id> --garmin                                   # the correction on Garmin Connect: dry run
+                                                                                      # (by hand also once more for one left alone)
+garmin-intervals-bridge merge-virtual --from 2026-10-01 --garmin --apply              # ... for earlier merges, older ones too
+garmin-intervals-bridge merge-virtual <id> --garmin-undo --apply                      # Garmin's values from before, back
 ```
 
 The activity: its Intervals id or link, or its Garmin Connect link (the one in the activity's summary in
 Intervals). `--trainer-power`, `--name`, `--laps` and `--delete` add the options for that run; `--delete` given here also deletes
 the virtual ride of an activity merged while deleting was off. Works without `BRIDGE_VIRTUAL_MERGE`,
-next to a running bridge, and needs no Garmin sign-in.
+next to a running bridge, and needs no Garmin sign-in – except `--garmin` and `--garmin-undo`.
 
 ## What it costs
 
 One request for the activity list per pass; a ride without a virtual partner costs nothing more.
-For a pair: the two rides' streams, one write.
+For a pair: the two rides' streams, one write. The correction on Garmin Connect: the merged ride once
+more from Intervals, and from Garmin the activity, one write and the activity again to check it.

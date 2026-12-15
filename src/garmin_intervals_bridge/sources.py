@@ -304,6 +304,11 @@ class HybridGarminSource:
     def login(self, interactive=False):
         """Each provider authenticates lazily when its first dataset is requested."""
 
+    def writable(self):
+        """The direct source for a write (the Personal API only reads); None while it is unavailable."""
+        self._prepare()
+        return None if self.direct_unavailable else self.direct
+
     def activities(self, start, end):
         return self._shared("activities", start, end)
 

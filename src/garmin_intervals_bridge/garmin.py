@@ -435,6 +435,18 @@ class GarminSource:
             result.setdefault("duration", result["summaryDTO"].get("duration"))
         return result
 
+    def writable(self) -> "GarminSource":
+        """The source a write goes through: this one (signed in; the Personal API only reads)."""
+        return self
+
+    def update_activity(self, activity_id: int | str, fields: dict) -> Any:
+        """Change values of an activity, as Garmin Connect's "Edit" does: only the ones given (a partial
+        `summaryDTO`, `activityName`). The one write the bridge makes on Garmin Connect, and only with
+        BRIDGE_VIRTUAL_MERGE_GARMIN (vmerge_garmin.py)."""
+        if not str(activity_id).isdecimal() or not isinstance(fields, dict) or not fields:
+            raise ValueError("a Garmin activity id and the values to change expected")
+        return self._call("update_activity", str(activity_id), fields)
+
     def activity_extras(self, activity: dict, keys: tuple[str, ...] | None = None) -> dict:
         """What Garmin knows about an activity beyond the recording: weather, gear, exercise
         sets, and its own splits (run/walk/stand, climbs, intervals; computed on Garmin's side).

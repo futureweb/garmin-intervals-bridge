@@ -48,6 +48,12 @@ configuration:
     description: >-
       A workout player marks every step with a lap; those laps become the Garmin activity's intervals. Never over
       intervals you edited.
+  virtual_merge_garmin:
+    name: … and correct the ride on Garmin Connect too
+    description: >-
+      Distance, speed and elevation of the merged ride on the Garmin Connect activity as well, the way Garmin
+      Connect's "Edit" does – the one thing the bridge ever writes there. Never a ride edited there, never a delete
+      or an upload. Needs the Garmin sign-in (the Personal API only reads).
   virtual_merge_delete:
     name: … and delete the virtual ride afterwards
     description: >-
