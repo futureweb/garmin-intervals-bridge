@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.14.0b1 — 2026-12-15 (beta)
+## 0.14.0 — 2026-12-16
 
-A merged virtual ride can be corrected on Garmin Connect too.
+A merged virtual ride is corrected on Garmin Connect too: distance, speed and elevation there are the virtual
+ride's, no longer what the head unit made of the trainer.
 
 ### Added
 
@@ -20,20 +21,23 @@ A merged virtual ride can be corrected on Garmin Connect too.
   - Garmin passes every edit on to Intervals, and Intervals then takes Garmin's name. Where the two names
     differ, Garmin's therefore takes the one in Intervals, so the edit renames nothing there.
   - Rides of the last 14 days, once Intervals has recalculated the merged ride (never in the run that merged it;
-    usually the next full run). A write that broke off is finished in the next run, Garmin's values from before
-    kept;
-    older ones with `merge-virtual <id> --garmin --apply` or `merge-virtual --from <date> --garmin --apply`.
+    usually the next full run); older ones with `merge-virtual <id> --garmin --apply` or
+    `merge-virtual --from <date> --garmin --apply`. A write that broke off is finished in the next run, with
+    Garmin's values from before kept.
   - `merge-virtual <id> --garmin-undo --apply` puts Garmin's values from before back.
   - Needs the Garmin sign-in (direct or hybrid): the Personal API only reads. With the key alone the log says
     so once and nothing is written.
-  - Tested on Garmin Connect on 15.12.2026 with an Edge 1040 and MyWhoosh. Garmin refuses a negative minimum
-    elevation (a virtual world below sea level): that value is left out.
+  - Tested on Garmin Connect with an Edge 1040 and MyWhoosh: a 30-minute ride the Edge had recorded from the
+    trainer as 22.0 km (44 km/h at 123 W) shows 11.9 km on Garmin Connect after the next run. Garmin refuses a
+    negative minimum elevation (a virtual world below sea level): that value is left out.
 
 ### Upgrading
 
-A beta, from GitHub (not on PyPI): `pip install --upgrade
-https://github.com/futureweb/garmin-intervals-bridge/archive/refs/heads/feature/garmin-correction.zip`, then
-`autostart` once.
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app. The correction stays off until you
+switch it on: *Settings → Virtual rides* on the web page, or `BRIDGE_VIRTUAL_MERGE_GARMIN=true`; it needs the
+virtual merge itself switched on. Testers of 0.14.0b1: the same command brings you back onto the releases from
+PyPI; settings and corrections stay as they are.
 
 ## 0.13.2 — 2026-12-14
 
