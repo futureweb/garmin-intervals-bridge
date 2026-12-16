@@ -127,11 +127,11 @@ def garmin_problem(activity: dict, base: dict, earlier: dict | None = None) -> s
         return "the Garmin activity behind it is not as long as it"
     if meta.get("isOriginal") is not True:
         if not earlier:
-            return "it was edited on Garmin Connect (by hand or by another tool): left as it is"
+            return "it was edited on Garmin Connect (by hand or by another tool)"
         before, planned = earlier.get("before") or {}, earlier.get("planned") or {}
         if any(not _same(_current(activity, k), before.get(k)) and not _same(_current(activity, k), v)
                for k, v in planned.items()):
-            return "it was edited on Garmin Connect since the bridge began correcting it: left as it is"
+            return "it was edited on Garmin Connect since the bridge began correcting it"
     return None
 
 
