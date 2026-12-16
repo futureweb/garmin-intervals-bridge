@@ -27,6 +27,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Docker Hub first: setup-qemu pulls tonistiigi/binfmt and setup-buildx moby/buildkit from Docker Hub.
+      # Anonymous, those pulls count against the shared runner IP and were refused with 429 Too Many Requests
+      # four times in a row for the 0.14.0 image (16.12.2026); logged in, they count against our account.
+      - name: Log in to Docker Hub (optional)
+        if: ${{ vars.DOCKERHUB_IMAGE != '' }}
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
@@ -34,12 +43,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Log in to Docker Hub (optional)
-        if: ${{ vars.DOCKERHUB_IMAGE != '' }}
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Image tags
         id: tags
         shell: bash
