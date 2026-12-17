@@ -1,8 +1,10 @@
 """What a bridge running unseen in the background has to tell its owner.
 
-  - A newer release on PyPI: one log line and a health finding a day, with the update
-    command (BRIDGE_UPDATE_CHECK=false turns the check off; it asks pypi.org, nothing else
-    is sent).
+  - A newer release on PyPI: one log line and a health finding a day, with what is new and
+    the update command; a release its owner skipped is not told again, a newer one is. A
+    version PyPI withdrew is told always. BRIDGE_UPDATE_CHECK=false turns the check off; it
+    asks pypi.org (a container also hub.docker.com, whether the image is out), nothing else
+    is sent.
   - Garmin's login expired: everything stops until someone signs in again, and nobody
     reads a log file. One NOTE in the Intervals calendar on that day, once per episode,
     only by a bridge that may write (--apply); never deleted by the bridge.
@@ -16,7 +18,7 @@ import re
 import threading
 import time
 from datetime import date
-from typing import Any
+from typing import Any, NamedTuple
 
 import requests
 
@@ -26,6 +28,14 @@ from .config import effective_source, key_fingerprint
 log = logging.getLogger(__name__)
 
 PYPI_URL = "https://pypi.org/pypi/garmin-intervals-bridge/json"
+# A release is on PyPI a while before its image (the 0.14.0 image came an hour later): a container hears
+# of a release once the image is out. Docker Hub and ghcr.io get it in one push.
+IMAGE_TAG_URL = "https://hub.docker.com/v2/repositories/futurewebat/garmin-intervals-bridge/tags/{}"
+RELEASE_URL = "https://github.com/futureweb/garmin-intervals-bridge/releases/tag/v{}"
+SKIPPED_KEY = "update:skipped"               # the release its owner skipped: no hint until a newer one
+CONTAINER_HOW = ("pull the new image and recreate the container (Compose: docker compose pull, then docker "
+                 "compose up -d; Unraid: Docker, Check for Updates, apply update; Synology: the project's "
+                 "Action, Stop, then Build)")
 LOGIN_NOTE_KEY = "notice:garmin_login"
 WAITING_KEY = "notice:garmin_sign_in_due"    # Garmin wants a new sign-in: set until it answers again
 # Set by the web page after a Garmin sign-in: a `run` waiting for one goes on at once.
@@ -43,32 +53,133 @@ def _version(text: str) -> tuple[int, ...] | None:
     return tuple(int(p) for p in text.split(".")) if re.fullmatch(r"\d+(\.\d+){1,3}", text or "") else None
 
 
-def newer_release(current: str | None = None, *, session: Any = None, timeout: float = 10) -> str | None:
-    """The newest release on PyPI if it is newer than this one; None otherwise or when unreachable.
-    A pre-release of the bridge itself (a beta from GitHub) is told nothing: its testers hear of the
-    release where they got the beta."""
+class Release(NamedTuple):
+    """What pypi.org says about this version. `latest`: the release to go to – the newest final one
+    PyPI did not withdraw, when newer than this one (or older, when this one was withdrawn);
+    `withdrawn`: PyPI withdrew (yanked) this version – the reason, "" without one – else None;
+    `waiting`: a newer release whose container image is not out yet (asked again sooner)."""
+    latest: str | None = None
+    withdrawn: str | None = None
+    waiting: str | None = None
+
+
+def _finals(data: dict) -> dict[str, str | None]:
+    """Every final release on PyPI -> None, or the reason it was withdrawn ("" without one)."""
+    releases = data.get("releases")
+    if not isinstance(releases, dict):           # only the newest is said: take that one
+        info = data["info"]
+        if _version(str(info["version"])) is None:
+            return {}
+        return {str(info["version"]): (info.get("yanked_reason") or "") if info.get("yanked") else None}
+    finals: dict[str, str | None] = {}
+    for text, files in releases.items():
+        if _version(text) is None or not files:
+            continue
+        gone = all(f.get("yanked") for f in files)
+        finals[text] = next((str(f["yanked_reason"]) for f in files if f.get("yanked_reason")), "") if gone else None
+    return finals
+
+
+def _image_out(version: str, http: Any, timeout: float) -> bool:
+    """Docker Hub has the image of `version`; only its plain "no such tag" says no – when Docker Hub
+    does not answer, a hint too early beats none at all."""
     try:
-        response = (session or requests).get(PYPI_URL, timeout=timeout)
+        return http.get(IMAGE_TAG_URL.format(version), timeout=timeout).status_code != 404
+    except Exception:
+        return True
+
+
+def check(current: str | None = None, *, in_container: bool = False, session: Any = None,
+          timeout: float = 10) -> Release | None:
+    """pypi.org's answer for this version; None when it does not answer, and for a pre-release of the
+    bridge itself (a beta from GitHub): its testers hear of the release where they got the beta."""
+    mine_text = current or __version__
+    mine = _version(mine_text)
+    if mine is None:
+        return None
+    http = session or requests
+    try:
+        response = http.get(PYPI_URL, timeout=timeout)
         response.raise_for_status()
-        latest = str(response.json()["info"]["version"])
+        finals = _finals(response.json())
     except Exception as exc:
         log.debug("Update check failed: %s", type(exc).__name__)
         return None
-    mine, theirs = _version(current or __version__), _version(latest)
-    return latest if mine and theirs and theirs > mine else None
+    newest = max((v for v, gone in finals.items() if gone is None), key=_version, default=None)
+    withdrawn = finals.get(mine_text)
+    if newest is None or newest == mine_text or (withdrawn is None and _version(newest) < mine):
+        return Release(withdrawn=withdrawn)
+    if _version(newest) > mine and in_container and not _image_out(newest, http, timeout):
+        return Release(withdrawn=withdrawn, waiting=newest)
+    return Release(latest=newest, withdrawn=withdrawn)
 
 
-def update_finding(settings: Any, *, in_container: bool, session: Any = None) -> dict | None:
+def skipped(store: Any) -> str | None:
+    return store.get_meta(SKIPPED_KEY) or None
+
+
+def skip(store: Any, version: str) -> None:
+    store.set_meta(SKIPPED_KEY, version)
+
+
+def unskip(store: Any) -> None:
+    store.set_meta(SKIPPED_KEY, "")
+
+
+def told(release: Release | None, skipped_version: str | None) -> str | None:
+    """The release to tell of: not one its owner skipped (nor an older one); the way out of a
+    withdrawn version always."""
+    if release is None or release.latest is None:
+        return None
+    if release.withdrawn is None and skipped_version:
+        mark = _version(skipped_version)
+        if mark is not None and mark >= _version(release.latest):
+            return None
+    return release.latest
+
+
+def update_how(*, in_container: bool, pin: str | None = None, pip: str = "python -m pip",
+               bridge: str = "garmin-intervals-bridge") -> str:
+    """The way to update, in words; `pin`: back to that older release (this one was withdrawn)."""
+    if in_container:
+        return (f"use the image tag {pin} instead of latest and recreate the container" if pin
+                else CONTAINER_HOW)
+    what = f"garmin-intervals-bridge=={pin}" if pin else "--upgrade garmin-intervals-bridge"
+    return (f"{pip} install {what}, then restart it (log out and in, or: {bridge} autostart), "
+            "and an open web page too")
+
+
+def pin_for(target: str) -> str | None:
+    """The release to name exactly: an older one (back from a withdrawn version); None for a newer one."""
+    mine = _version(__version__)
+    return target if mine is not None and _version(target) < mine else None
+
+
+def update_finding(settings: Any, *, in_container: bool, store: Any = None, session: Any = None) -> dict | None:
     if not getattr(settings, "update_check", False):
         return None
-    latest = newer_release(session=session)
-    if latest is None:
+    release = check(in_container=in_container, session=session)
+    if release is None:
         return None
-    how = ("pull the image futurewebat/garmin-intervals-bridge:latest and recreate the container" if in_container
-           else "python -m pip install --upgrade garmin-intervals-bridge, then restart it "
-                "(log out and in, or: garmin-intervals-bridge autostart), and an open web page too")
-    return {"alert": False, "what": f"update available: {latest}",
-            "detail": f"this is {__version__}; to update: {how}"}
+    target = told(release, skipped(store) if store is not None else None)
+    if release.withdrawn is not None:
+        why = f" ({release.withdrawn})" if release.withdrawn else ""
+        if target is None:
+            then = (f"the image of {release.waiting}, which replaces it, is not out yet" if release.waiting
+                    else "no other release to go to yet")
+        else:
+            pin = pin_for(target)
+            then = (f"go back to {target}: " if pin else
+                    f"go to {target} (what's new: {RELEASE_URL.format(target)}): ") + update_how(
+                        in_container=in_container, pin=pin)
+        return {"alert": False, "what": f"this version was withdrawn: {__version__}",
+                "detail": f"pypi.org withdrew {__version__}{why}; {then}"}
+    if target is None:
+        return None
+    return {"alert": False, "what": f"update available: {target}",
+            "detail": f"this is {__version__}; what's new: {RELEASE_URL.format(target)}; to update: "
+                      f"{update_how(in_container=in_container)}; to hear no more of {target}: "
+                      "garmin-intervals-bridge update --skip"}
 
 
 def login_needed(settings: Any, store: Any, intervals: Any, today: date, *, apply: bool) -> bool:

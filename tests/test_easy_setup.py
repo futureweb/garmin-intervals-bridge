@@ -184,33 +184,148 @@ def test_autostart_dry_run_changes_nothing(tmp_path, monkeypatch, capsys):
 
 
 class PyPI:
-    def __init__(self, version=None, error=None):
-        self.version, self.error = version, error
+    """pypi.org (and Docker Hub's tag page): `version` the newest it names, `releases` {version: reason it
+    was withdrawn, or None}; `image` False: Docker Hub has no image of it yet."""
+
+    def __init__(self, version=None, error=None, releases=None, image=True, hub_error=None):
+        self.version, self.error, self.releases, self.image, self.hub_error = version, error, releases, image, hub_error
+        self.asked = []
 
     def get(self, url, timeout):
-        assert url == notices.PYPI_URL and timeout
+        assert timeout
+        self.asked.append(url)
+        if url.startswith("https://hub.docker.com/"):
+            assert url == notices.IMAGE_TAG_URL.format(url.rsplit("/", 1)[1])
+            if self.hub_error:
+                raise self.hub_error
+            return SimpleNamespace(status_code=200 if self.image else 404)
+        assert url == notices.PYPI_URL
         if self.error:
             raise self.error
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"info": {"version": self.version}})
+        data = {"info": {"version": self.version}}
+        if self.releases is not None:
+            data["releases"] = {v: [{"yanked": why is not None, "yanked_reason": why or None}] * 2
+                                for v, why in self.releases.items()}
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: data)
 
 
 def test_update_check_offers_only_a_newer_final_release():
-    assert notices.newer_release("0.8.0", session=PyPI("0.8.1")) == "0.8.1"
-    assert notices.newer_release("0.8.0", session=PyPI("0.10.0")) == "0.10.0"      # numbers, not text
-    assert notices.newer_release("0.8.0", session=PyPI("0.8.0")) is None
-    assert notices.newer_release("0.8.1", session=PyPI("0.8.0")) is None
-    assert notices.newer_release("0.8.0", session=PyPI("0.9.0rc1")) is None
-    assert notices.newer_release("0.8.0", session=PyPI(error=requests.ConnectionError())) is None
+    assert notices.check("0.8.0", session=PyPI("0.8.1")) == notices.Release(latest="0.8.1")
+    assert notices.check("0.8.0", session=PyPI("0.10.0")).latest == "0.10.0"       # numbers, not text
+    assert notices.check("0.8.0", session=PyPI("0.8.0")) == notices.Release()
+    assert notices.check("0.8.1", session=PyPI("0.8.0")) == notices.Release()
+    assert notices.check("0.8.0", session=PyPI("0.9.0rc1")) == notices.Release()
+    assert notices.check("0.8.0", session=PyPI(error=requests.ConnectionError())) is None
+    assert notices.check("0.9.0b1", session=PyPI("0.9.0")) is None                  # a beta: told where it came from
+    # every release PyPI lists: the newest final one, never a withdrawn one
+    listed = PyPI("0.9.0", releases={"0.8.0": None, "0.8.1": None, "0.9.0": "breaks wellness", "1.0.0rc1": None})
+    assert notices.check("0.8.0", session=listed) == notices.Release(latest="0.8.1")
 
 
-def test_update_finding_names_the_way_to_update_and_can_be_switched_off(a_release):
+def test_a_withdrawn_version_is_told_with_the_way_out():
+    up = PyPI(releases={"0.8.0": None, "0.8.1": "breaks the gear sync", "0.8.2": None})
+    assert notices.check("0.8.1", session=up) == notices.Release(latest="0.8.2", withdrawn="breaks the gear sync")
+    back = PyPI(releases={"0.8.0": None, "0.8.1": ""})                               # withdrawn, no reason, no fix yet
+    assert notices.check("0.8.1", session=back) == notices.Release(latest="0.8.0", withdrawn="")
+    alone = PyPI(releases={"0.8.1": "oops"})
+    assert notices.check("0.8.1", session=alone) == notices.Release(withdrawn="oops")
+
+
+def test_a_container_hears_of_a_release_once_its_image_is_out():
+    waiting = PyPI("0.9.0", image=False)
+    assert notices.check("0.8.0", in_container=True, session=waiting) == notices.Release(waiting="0.9.0")
+    assert waiting.asked[-1] == notices.IMAGE_TAG_URL.format("0.9.0")
+    assert notices.check("0.8.0", in_container=True, session=PyPI("0.9.0")).latest == "0.9.0"
+    # Docker Hub silent: a hint too early beats none
+    hub_down = PyPI("0.9.0", hub_error=requests.ConnectionError())
+    assert notices.check("0.8.0", in_container=True, session=hub_down).latest == "0.9.0"
+    outside = PyPI("0.9.0", image=False)
+    assert notices.check("0.8.0", session=outside).latest == "0.9.0" and len(outside.asked) == 1   # pip: PyPI only
+
+
+def test_a_skipped_release_is_not_told_but_a_newer_one_and_a_way_out_are():
+    assert notices.told(notices.Release(latest="0.9.0"), "0.9.0") is None
+    assert notices.told(notices.Release(latest="0.9.0"), "0.9.1") is None
+    assert notices.told(notices.Release(latest="0.9.1"), "0.9.0") == "0.9.1"
+    assert notices.told(notices.Release(latest="0.9.0"), "nonsense") == "0.9.0"
+    assert notices.told(notices.Release(latest="0.9.0", withdrawn=""), "0.9.0") == "0.9.0"
+    assert notices.told(None, None) is None and notices.told(notices.Release(waiting="0.9.0"), None) is None
+
+
+def test_update_finding_names_the_way_to_update_and_can_be_switched_off(a_release, tmp_path):
     on = SimpleNamespace(update_check=True)
     finding = notices.update_finding(on, in_container=False, session=PyPI("99.0.0"))
     assert finding["alert"] is False and "pip install --upgrade" in finding["detail"]
-    assert a_release in finding["detail"]
-    assert "pull the image" in notices.update_finding(on, in_container=True, session=PyPI("99.0.0"))["detail"]
+    assert a_release in finding["detail"] and notices.RELEASE_URL.format("99.0.0") in finding["detail"]
+    assert "update --skip" in finding["detail"]
+    container = notices.update_finding(on, in_container=True, session=PyPI("99.0.0"))["detail"]
+    assert "pull the new image" in container and "docker compose pull" in container
     off = SimpleNamespace(update_check=False)
     assert notices.update_finding(off, in_container=False, session=PyPI("99.0.0")) is None
+    store = Store(tmp_path)
+    try:
+        notices.skip(store, "99.0.0")
+        assert notices.update_finding(on, in_container=False, store=store, session=PyPI("99.0.0")) is None
+        assert notices.update_finding(on, in_container=False, store=store, session=PyPI("99.0.1"))
+        notices.unskip(store)
+        assert notices.skipped(store) is None
+        assert notices.update_finding(on, in_container=False, store=store, session=PyPI("99.0.0"))
+    finally:
+        store.close()
+
+
+def test_a_withdrawn_version_is_told_even_when_skipped(a_release, tmp_path):
+    on = SimpleNamespace(update_check=True)
+    store = Store(tmp_path)
+    try:
+        notices.skip(store, "1.2.4")
+        up = notices.update_finding(on, in_container=False, store=store,
+                                    session=PyPI(releases={"1.2.3": "corrupts the archive", "1.2.4": None}))
+        assert up["what"] == "this version was withdrawn: 1.2.3"
+        assert "(corrupts the archive)" in up["detail"] and "go to 1.2.4" in up["detail"]
+        assert "pip install --upgrade" in up["detail"]
+        back = notices.update_finding(on, in_container=False, store=store,
+                                      session=PyPI(releases={"1.2.2": None, "1.2.3": ""}))
+        assert "go back to 1.2.2" in back["detail"] and "garmin-intervals-bridge==1.2.2" in back["detail"]
+        image = notices.update_finding(on, in_container=True, store=store,
+                                       session=PyPI(releases={"1.2.2": None, "1.2.3": ""}))
+        assert "image tag 1.2.2" in image["detail"]
+    finally:
+        store.close()
+
+
+def test_the_update_command_asks_now_skips_and_installs_nothing(a_release, tmp_path, monkeypatch, capsys):
+    env = tmp_path / ".env"
+    env.write_text(f"INTERVALS_API_KEY=k\nBRIDGE_DATA_DIR={tmp_path / 'data'}\nBRIDGE_UPDATE_CHECK=false\n")
+    monkeypatch.setattr(cli, "__version__", a_release)
+    monkeypatch.setattr(cli, "configured_log_file", lambda: None)
+    monkeypatch.setattr(autostart, "platform", lambda: "linux")
+    monkeypatch.setattr(notices, "check", lambda **kw: notices.Release(latest="1.3.0"))
+    assert cli.main(["--env-file", str(env), "update"]) == 0                  # also with the daily check off
+    out = capsys.readouterr().out
+    assert "This is 1.2.3." in out and "1.3.0 is out" in out and notices.RELEASE_URL.format("1.3.0") in out
+    assert "-m pip install --upgrade garmin-intervals-bridge" in out and " autostart" in out
+    assert cli.main(["--env-file", str(env), "update", "--skip"]) == 0
+    assert "Skipped: no more hints about 1.3.0" in capsys.readouterr().out
+    store = Store(tmp_path / "data")
+    try:
+        assert notices.skipped(store) == "1.3.0"
+    finally:
+        store.close()
+    assert cli.main(["--env-file", str(env), "update"]) == 0
+    assert "You skipped 1.3.0" in capsys.readouterr().out
+    assert cli.main(["--env-file", str(env), "update", "--unskip"]) == 0
+    store = Store(tmp_path / "data")
+    try:
+        assert notices.skipped(store) is None
+    finally:
+        store.close()
+    monkeypatch.setattr(notices, "check", lambda **kw: notices.Release())
+    assert cli.main(["--env-file", str(env), "update"]) == 0
+    assert "That is the newest version." in capsys.readouterr().out
+    monkeypatch.setattr(notices, "check", lambda **kw: None)
+    assert cli.main(["--env-file", str(env), "update"]) == 1
+    assert "pypi.org did not answer" in capsys.readouterr().out
 
 
 # ---- the login note ----

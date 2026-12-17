@@ -185,7 +185,7 @@ def test_more_connections_than_allowed_are_closed_not_served(env, monkeypatch): 
     _, _, serve = _web()
     monkeypatch.setattr(webui, "MAX_CONNECTIONS", 2)
     monkeypatch.setattr(webui, "REQUEST_SECONDS", 3)
-    ui = webui.UI(host="127.0.0.1", port=0, key="the-key", newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, key="the-key", release_check=lambda: None)
     server = serve(ui)
     idle = [socket.create_connection(("127.0.0.1", ui.port)) for _ in range(2)]   # sending nothing
     try:
@@ -213,7 +213,7 @@ def test_password_guesses_take_turns_and_https_keeps_the_cookie_on_https(env, mo
     FakeGarmin, FakeIntervals, serve = _web()
     monkeypatch.setattr(webui.time, "sleep", lambda s: None)
     ui = webui.UI(host="127.0.0.1", port=0, password="long enough", in_run=True, intervals_client=FakeIntervals,
-                  garmin_source=FakeGarmin, newer_release=lambda: None)
+                  garmin_source=FakeGarmin, release_check=lambda: None)
     server = serve(ui)
     try:
         ui.login_gate.acquire()                                            # a guess is being checked

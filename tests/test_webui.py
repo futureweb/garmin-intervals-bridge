@@ -67,7 +67,7 @@ def serve(ui):
 @pytest.fixture
 def page(env):
     ui = webui.UI(host="127.0.0.1", port=0, key="the-key", intervals_client=FakeIntervals, garmin_source=FakeGarmin,
-                  newer_release=lambda: None)
+                  release_check=lambda: None)
     server = serve(ui)
     yield ui
     server.shutdown()
@@ -264,7 +264,7 @@ def test_password_mode_for_a_page_on_the_network(env, monkeypatch):
         webui.check("127.0.0.1", None, in_run=True)                      # never a key in a log file
     monkeypatch.setattr(webui.time, "sleep", lambda s: None)
     ui = webui.UI(host="127.0.0.1", port=0, password="long enough", in_run=True, intervals_client=FakeIntervals,
-                  garmin_source=FakeGarmin, newer_release=lambda: None)
+                  garmin_source=FakeGarmin, release_check=lambda: None)
     server = serve(ui)
     try:
         status, headers, _ = call(ui, "GET", "/")
@@ -432,7 +432,7 @@ def test_a_page_older_than_what_is_installed_says_so(page, monkeypatch, a_releas
 def test_the_update_hint_names_the_steps_and_the_bridges_own_version_shows(page, monkeypatch):
     monkeypatch.setenv("BRIDGE_UPDATE_CHECK", "true")
     monkeypatch.setattr(webui, "installed_version", lambda: None)
-    page.newer_release = lambda: "99.0.0"
+    page.release_check = lambda: notices.Release(latest="99.0.0")
     store = Store(page.settings().data_dir)
     store.record_run("watch", {})
     assert store.recent_runs(1)[-1]["metrics"]["version"] == webui.__version__     # each run says which version
@@ -444,6 +444,53 @@ def test_the_update_hint_names_the_steps_and_the_bridges_own_version_shows(page,
     assert "Version 99.0.0 is out" in text and "-m pip install --upgrade garmin-intervals-bridge</code>" in text
     assert " autostart</code> (restarts the background bridge)" in text and "this page: Ctrl+C" in text
     assert "the bridge's last run: 0.11.2" in text
+
+
+def test_a_release_can_be_skipped_on_the_page_and_told_again(page, monkeypatch, a_release):
+    monkeypatch.setenv("BRIDGE_UPDATE_CHECK", "true")
+    monkeypatch.setattr(webui, "installed_version", lambda: None)
+    page.release_check = lambda: notices.Release(latest="99.0.0")
+    cookie = signed_in(page)
+    text = call(page, "GET", "/", cookie=cookie)[2]
+    assert "Version 99.0.0 is out" in text and notices.RELEASE_URL.format("99.0.0") in text
+    assert 'action="/update/skip"' in text and 'name="version" value="99.0.0"' in text
+    assert call(page, "POST", "/update/skip", {"version": "99.0.0", "csrf": csrf(text)}, cookie=cookie)[0] == 200
+    text = call(page, "GET", "/", cookie=cookie)[2]
+    assert "Version 99.0.0 is out" not in text
+    settings = call(page, "GET", "/settings", cookie=cookie)[2]
+    assert "Skipped: 99.0.0" in settings and 'action="/update/unskip"' in settings
+    page._update = (0.0, None)
+    page.release_check = lambda: notices.Release(latest="99.0.1")             # a newer one is told again
+    assert "Version 99.0.1 is out" in call(page, "GET", "/", cookie=cookie)[2]
+    assert call(page, "POST", "/update/skip", {"version": "<b>", "csrf": csrf(settings)}, cookie=cookie)[0] == 400
+    assert call(page, "POST", "/update/unskip", {"csrf": csrf(settings)}, cookie=cookie)[0] == 200
+    assert "Skipped:" not in call(page, "GET", "/settings", cookie=cookie)[2]
+
+
+def test_a_withdrawn_version_shows_on_the_page_even_when_skipped(page, monkeypatch, a_release):
+    monkeypatch.setenv("BRIDGE_UPDATE_CHECK", "true")
+    monkeypatch.setattr(webui, "installed_version", lambda: None)
+    store = Store(page.settings().data_dir)
+    notices.skip(store, "1.2.4")
+    store.close()
+    page.release_check = lambda: notices.Release(latest="1.2.4", withdrawn="breaks <the> gear sync")
+    text = call(page, "GET", "/", cookie=signed_in(page))[2]
+    assert "This version (1.2.3) was withdrawn" in text and "(breaks &lt;the&gt; gear sync)" in text
+    assert "Go to 1.2.4" in text and "install --upgrade garmin-intervals-bridge" in text
+    page._update = (0.0, None)
+    page.release_check = lambda: notices.Release(latest="1.2.2", withdrawn="")
+    text = call(page, "GET", "/", cookie=signed_in(page))[2]
+    assert "Go back to 1.2.2" in text and "install garmin-intervals-bridge==1.2.2" in text
+
+
+def test_a_container_waiting_for_its_image_asks_again_within_the_hour(page, monkeypatch):
+    monkeypatch.setenv("BRIDGE_UPDATE_CHECK", "true")
+    answers = [notices.Release(waiting="99.0.0"), notices.Release(latest="99.0.0")]
+    page.release_check = lambda: answers.pop(0)
+    assert page.update_available() == notices.Release(waiting="99.0.0")
+    assert page.update_available() == notices.Release(waiting="99.0.0")      # cached ...
+    page._update = (time.time() - 3601, page._update[1])
+    assert page.update_available() == notices.Release(latest="99.0.0")      # ... for an hour, not a day
 
 
 def test_ui_says_when_its_port_is_taken(capsys):

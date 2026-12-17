@@ -568,7 +568,7 @@ def test_failed_settings_save_does_not_replace_shared_token_cache(settings, monk
         checked_paths.append(folder)
         return source(folder, token("candidate-token"), Response(payload={}), key=key)
     monkeypatch.setattr(webui, "PersonalGarminSource", candidate)
-    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: configured, in_run=True, newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: configured, in_run=True, release_check=lambda: None)
     page = ui.settings_post(webui.Session(), {}, {"timezone": "UTC", "garmin_source": "personal",
                                                 "garmin_personal_api_key": "candidate-key", "alert_email": "invalid"})
     assert "nothing was changed" in page
@@ -586,7 +586,7 @@ def test_invalid_personal_settings_do_not_save(settings, form, phrase):
     path = settings.data_dir / "settings.conf"
     path.write_text("GARMIN_SOURCE=direct\n")
     configured = replace(settings, env_file=path, garmin_personal_api_key="")
-    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: configured, in_run=True, newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: configured, in_run=True, release_check=lambda: None)
     page = ui.settings_post(webui.Session(), {}, {"timezone": "UTC", **form})
     assert phrase in page and path.read_text() == "GARMIN_SOURCE=direct\n"
 
@@ -640,7 +640,7 @@ def test_ha_expiry_option_and_status_surfaces(settings, monkeypatch):
         assert cli.intervals_paused(store) == 0
         ok, reason = health.liveness(replace(loaded, garmin_source="personal"), store, now=NOW)
         assert ok and "Personal API paused" in reason
-        ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: loaded, in_run=True, newer_release=lambda: None)
+        ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: loaded, in_run=True, release_check=lambda: None)
         assert "2027-01-01" in ui.settings_page(webui.Session())
     finally:
         store.close()
@@ -650,14 +650,14 @@ def test_ha_expiry_option_and_status_surfaces(settings, monkeypatch):
 def test_key_alone_says_what_stays_empty(settings, monkeypatch, chosen, link):
     loaded = replace(settings, garmin_source=chosen, env_file=None)        # a key, no Garmin Connect session
     assert config.effective_source(loaded) == "personal"
-    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: loaded, in_run=True, newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: loaded, in_run=True, release_check=lambda: None)
     page = ui.status(webui.Session(), {}, {})
     assert "With the key alone" in page and "Training Readiness" in page
     assert ('<a href="/garmin">sign in to Garmin Connect as well</a>' in page) is link
     assert ("choose the Garmin source auto or hybrid" in page) is not link     # explicit personal: settings first
     hybrid = replace(settings, garmin_source="hybrid", env_file=None)
     assert "With the key alone" not in webui.UI(host="127.0.0.1", port=0, settings=lambda: hybrid, in_run=True,
-                                                newer_release=lambda: None).status(webui.Session(), {}, {})
+                                                release_check=lambda: None).status(webui.Session(), {}, {})
     assert "sign in to Garmin Connect as well, with the Garmin source auto or hybrid" in personal.KEY_ALONE
 
 

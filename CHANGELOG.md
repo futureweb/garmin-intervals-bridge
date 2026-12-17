@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.14.1 — 2026-12-17
+
+The update hint can skip a release and links what is new; in a container it waits until the image is out.
+
+### Added
+
+- **Skip a release**: the hint on the web page has a *Skip this version* button, and
+  `garmin-intervals-bridge update --skip` does the same – no more hints about that version in the log and on the
+  page; the next version is told again. *Settings* on the web page, or `update --unskip`, undoes it.
+- **`garmin-intervals-bridge update`** asks pypi.org at once – also with `BRIDGE_UPDATE_CHECK=false`, which is
+  about the daily check – and says what is new and the update command for exactly this install. It installs
+  nothing.
+- **What's new**: the hint links the release notes of the new version.
+- **A withdrawn version is told**: should pypi.org ever withdraw a release (yanked, for a serious bug), a bridge
+  running it says so, with the reason and the way out – to the release that replaces it, or back to the one
+  before – also when that release was skipped.
+
+### Changed
+
+- **In a container the hint waits for the image**: a release is on pypi.org a while before its container image
+  (0.14.0: an hour later), so a container pulling at once still got the old version. A container now hears of a
+  release once its image is out; for that it also asks hub.docker.com whether the image exists (no personal
+  data), and while it waits, every hour instead of once a day. The hint names the steps for Compose, Unraid and
+  Synology.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out).
+
 ## 0.14.0 — 2026-12-16
 
 A merged virtual ride is corrected on Garmin Connect too: distance, speed and elevation there are the virtual

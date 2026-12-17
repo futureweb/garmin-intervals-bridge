@@ -14,10 +14,18 @@ from garmin_intervals_bridge import __version__, config, webui
 APP = Path(__file__).resolve().parents[1] / "home-assistant"
 
 
-def test_the_app_builds_from_the_image_of_this_very_version():
+def _numbers(version):
+    return tuple(int(p) for p in re.match(r"\d+(?:\.\d+)*", version).group(0).split("."))
+
+
+def test_the_app_builds_from_the_image_of_its_own_version_and_never_runs_ahead():
+    """The app follows a release once its image is out (CONTRIBUTING.md, Releasing): Home Assistant
+    builds it from that image, so an app version without its image fails to update (0.14.0, 16.12.2026)."""
     cfg = (APP / "config.yaml").read_text()
-    assert re.search(r'^version: "([^"]+)"$', cfg, re.M).group(1) == __version__
-    assert f"FROM futurewebat/garmin-intervals-bridge:{__version__}\n" in (APP / "Dockerfile").read_text()
+    app = re.search(r'^version: "([^"]+)"$', cfg, re.M).group(1)
+    assert re.fullmatch(r"\d+\.\d+\.\d+", app)                       # a release, never a beta
+    assert f"FROM futurewebat/garmin-intervals-bridge:{app}\n" in (APP / "Dockerfile").read_text()
+    assert _numbers(app) <= _numbers(__version__)
     assert os.access(APP / "run.sh", os.X_OK)
     assert (APP.parent / "repository.yaml").is_file() and (APP / "icon.png").read_bytes()[:4] == b"\x89PNG"
 
@@ -57,7 +65,7 @@ class Offline:
 
 
 def test_the_page_answers_only_home_assistants_ingress(env, monkeypatch):  # noqa: F811
-    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, newer_release=lambda: None,
+    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, release_check=lambda: None,
                   intervals_client=Offline)
     server = webui.make_server(ui)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -105,7 +113,7 @@ def test_the_page_answers_only_home_assistants_ingress(env, monkeypatch):  # noq
 
 def test_a_forged_ingress_path_is_not_echoed(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(webui, "INGRESS_IP", "127.0.0.1")
-    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, newer_release=lambda: None)
+    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, release_check=lambda: None)
     server = webui.make_server(ui)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -177,7 +185,7 @@ def test_the_app_never_takes_over_when_it_has_a_session(tmp_path):
 def test_home_assistant_may_frame_the_page_and_nobody_else(env, monkeypatch):  # noqa: F811
     import http.client
     monkeypatch.setattr(webui, "INGRESS_IP", "127.0.0.1")
-    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, newer_release=lambda: None)
+    ui = webui.UI(host="0.0.0.0", port=0, in_run=True, ingress=True, release_check=lambda: None)
     server = webui.make_server(ui)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:

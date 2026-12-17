@@ -267,7 +267,7 @@ def request(ui, *, path="/trigger/poll-now", method="POST", headers=None, body=b
 
 
 def make_ui(settings, **kwargs):
-    return webui.UI(port=8765, settings=lambda: settings, newer_release=lambda: None,
+    return webui.UI(port=8765, settings=lambda: settings, release_check=lambda: None,
                     **{"host": "127.0.0.1", "in_run": True, **kwargs})
 
 

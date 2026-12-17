@@ -86,6 +86,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("notify-test", help="Send a test e-mail / push message to the alert channels set up "
                                        "(BRIDGE_ALERT_EMAIL, BRIDGE_NTFY_URL)")
     sub.add_parser("login", help="Sign into Garmin once and save refreshable tokens (interactive)")
+    update = sub.add_parser("update", help="Is a newer version out? Asks pypi.org now (also with "
+                                           "BRIDGE_UPDATE_CHECK=false, which is about the daily check) and says "
+                                           "what is new and how to update this install; nothing is installed")
+    told = update.add_mutually_exclusive_group()
+    told.add_argument("--skip", action="store_true",
+                      help="No more hints about the newest version in the log and on the web page; a newer one is "
+                           "told again")
+    told.add_argument("--unskip", action="store_true", help="Hints about every new version again")
     probe = sub.add_parser("probe", help="Download and archive one untouched ORIGINAL FIT; no Intervals writes")
     probe.add_argument("--activity-id", help="Garmin Connect activity ID (default: latest)")
     cmp = sub.add_parser("compare-fit", help="Compare two local FITs by message/field inventories")
@@ -762,6 +770,52 @@ def _admin_window_ok(args: argparse.Namespace, log: logging.Logger) -> bool:
     return False
 
 
+def _update(args: argparse.Namespace, settings: Settings) -> int:
+    """`update`: the check on request, and skipping a release; it installs nothing."""
+    store = Store(settings.data_dir)
+    try:
+        if args.unskip:
+            notices.unskip(store)
+            print("Hints about every new version again.")
+            return 0
+        in_container = autostart.platform() == "container"
+        release = notices.check(in_container=in_container)
+        if release is None:
+            if notices._version(__version__) is None:
+                print(f"This is {__version__}, a pre-release: no update hints; the release is announced where "
+                      "you got it.")
+                return 0
+            print("pypi.org did not answer; try again later.")
+            return 1
+        print(f"This is {__version__}.")
+        if release.withdrawn is not None:
+            print(f"pypi.org withdrew this version{f' ({release.withdrawn})' if release.withdrawn else ''}.")
+        target = release.latest
+        if target is None:
+            print(f"{release.waiting} is out, its image not yet: ask again in an hour." if release.waiting else
+                  "There is no other release to go to yet." if release.withdrawn is not None else
+                  "That is the newest version.")
+            return 0
+        pin = notices.pin_for(target)
+        if in_container:
+            how = notices.update_how(in_container=True, pin=pin)
+        else:
+            pip, bridge = webui.install_commands(install())
+            how = notices.update_how(in_container=False, pin=pin, pip=pip, bridge=bridge)
+        print(f"Go back to {target}." if pin else f"{target} is out. What's new: {notices.RELEASE_URL.format(target)}")
+        print(f"To update: {how}.")
+        if args.skip and release.withdrawn is None:
+            notices.skip(store, target)
+            print(f"Skipped: no more hints about {target}; a newer version is told again "
+                  "(update --unskip undoes this).")
+        elif notices.skipped(store) == target and release.withdrawn is None:
+            print(f"You skipped {target}: no hints about it in the log or on the web page (update --unskip "
+                  "undoes this).")
+        return 0
+    finally:
+        store.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     # pythonw.exe (the Windows autostart) has no console: no stdout or stderr to write to
     for name in ("stdout", "stderr"):
@@ -816,6 +870,8 @@ def main(argv: list[str] | None = None) -> int:
             for channel, outcome in result.items():
                 print(f"{channel}: {outcome}")
             return 0 if all(v == "sent" for v in result.values()) else 1
+        if args.cmd == "update":
+            return _update(args, settings)
         if args.cmd == "personal-check":
             source = PersonalGarminSource(settings.data_dir, settings.garmin_personal_api_key,
                                             settings.garmin_request_delay)

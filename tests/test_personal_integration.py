@@ -330,7 +330,7 @@ def test_settings_page_keeps_replaces_clears_and_never_returns_key(settings, mon
     path.write_text("GARMIN_PERSONAL_API_KEY=" + KEY + "\nGARMIN_SOURCE=personal\n")
     monkeypatch.setenv("BRIDGE_ENV_FILE", str(path))
     monkeypatch.setenv("GARMIN_SOURCE", "personal")
-    ui = webui.UI(host="127.0.0.1", port=0, in_run=True, newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, in_run=True, release_check=lambda: None)
     session = webui.Session()
     page = ui.settings_page(session)
     assert KEY not in page and 'name="garmin_personal_api_key"' in page
@@ -354,7 +354,7 @@ def test_ui_rejected_key_is_not_saved_or_echoed(settings, monkeypatch):
     def reject():
         raise ValueError("sensitive-server-response")
     monkeypatch.setattr(webui, "PersonalGarminSource", lambda *a: SimpleNamespace(login=reject))
-    ui = webui.UI(host="127.0.0.1", port=0, in_run=True, newer_release=lambda: None)
+    ui = webui.UI(host="127.0.0.1", port=0, in_run=True, release_check=lambda: None)
     page = ui.settings_post(webui.Session(), {}, {"timezone": "UTC", "garmin_source": "personal",
                                                  "garmin_personal_api_key": "rejected-key"})
     assert "Could not validate" in page
@@ -367,7 +367,7 @@ def test_ui_personal_login_actions_never_touch_direct(settings):
     def forbidden(*a, **k):
         pytest.fail("direct login used")
     ui = webui.UI(host="127.0.0.1", port=0, settings=lambda: settings, garmin_source=forbidden,
-                  newer_release=lambda: None)
+                  release_check=lambda: None)
     session = webui.Session()
     for method in (ui.garmin_get, ui.garmin_post, ui.garmin_mfa):
         assert "Personal mode" in method(session, {}, {})

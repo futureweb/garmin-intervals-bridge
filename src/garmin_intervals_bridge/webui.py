@@ -272,19 +272,20 @@ class UI:
                  in_run: bool = False, ingress: bool = False, settings: Callable[[], Settings] = Settings.from_env,
                  intervals_client: Callable[..., Any] = IntervalsClient,
                  garmin_source: Callable[..., Any] = GarminSource,
-                 newer_release: Callable[[], str | None] = notices.newer_release,
+                 release_check: Callable[[], notices.Release | None] | None = None,
                  restart: Callable[[Path], Any] | None = None):
         self.host, self.port, self.password, self.key, self.in_run = host, port, password, key, in_run
         self.ingress = ingress
         self.settings, self.intervals_client, self.garmin_source = settings, intervals_client, garmin_source
-        self.newer_release = newer_release
+        self.release_check = release_check or (lambda: notices.check(
+            in_container=autostart.platform() == "container"))
         self.restart = restart or (lambda env: autostart.install(env))
         self.sessions: dict[str, Session] = {}
         self.lock = threading.Lock()
         self.failures = 0
         self.login_gate = threading.Lock()          # one password check at a time: guessing stays slow
         self._last_trigger: float | None = None
-        self._update: tuple[float, str | None] = (0.0, None)
+        self._update: tuple[float, notices.Release | None] = (0.0, None)
         self.backfill: dict | None = None            # the past, started from the page: its process and what it does
 
     @property
@@ -318,21 +319,61 @@ class UI:
             return None
         return session
 
-    def _how_to_update(self, bridge: dict | None = None) -> str:
+    def _how_to_update(self, bridge: dict | None = None, pin: str | None = None) -> str:
         """`bridge`: the background bridge's install when this page comes from another one – the
-        update must reach the bridge's copy, not this page's (forum #207)."""
+        update must reach the bridge's copy, not this page's (forum #207). `pin`: back to that older
+        release (this one was withdrawn)."""
         if self.ingress:
             return "Update the app in Home Assistant (<i>Settings → Apps</i>)."
         if autostart.platform() == "container":
-            return "Pull the new image and recreate the container."
+            if pin:
+                return (f"Use the image tag <code>{esc(pin)}</code> instead of <code>latest</code> and recreate "
+                        "the container.")
+            return ("Pull the new image and recreate the container – Compose: <code>docker compose pull</code>, "
+                    "then <code>docker compose up -d</code>; Unraid: <i>Docker → Check for Updates → apply "
+                    "update</i>; Synology: the project's <i>Action → Stop</i>, then <i>Build</i>.")
         cmd = command_name()
         pip = "py -m pip" if autostart.platform() == "windows" else f"{_home_short(sys.executable)} -m pip"
         if bridge is not None:
             pip, cmd = install_commands(bridge)
         page = ("" if self.in_run else f" – and this page: Ctrl+C in the window where it runs, then "
                                        f"<code>{esc(cmd)} ui</code>")
-        return (f"Update: <code>{esc(pip)} install --upgrade garmin-intervals-bridge</code>, then "
+        what = f"garmin-intervals-bridge=={pin}" if pin else "--upgrade garmin-intervals-bridge"
+        return (f"Update: <code>{esc(pip)} install {esc(what)}</code>, then "
                 f"<code>{esc(cmd)} autostart</code> (restarts the background bridge){page}.")
+
+    def _skipped(self, settings: Settings) -> str | None:
+        try:
+            store = Store(settings.data_dir)
+        except Exception:
+            return None
+        try:
+            return notices.skipped(store)
+        finally:
+            store.close()
+
+    def _whats_new(self, version: str) -> str:
+        return (f'<a href="{esc(notices.RELEASE_URL.format(version))}" target="_blank" rel="noopener">'
+                "what's new</a>")
+
+    def _update_note(self, session: Session, release: notices.Release, target: str | None,
+                     bridge: dict | None) -> str:
+        """The banner: a newer release (with a button to skip it), or this version withdrawn."""
+        if release.withdrawn is None:
+            skip = self.form(session, "/update/skip", f'<input type="hidden" name="version" value="{esc(target)}">',
+                             "Skip this version", light=True, inline=True)
+            return (f'<section><b class="warn">Version {esc(target)} is out</b> (this is {esc(__version__)}; '
+                    f'{self._whats_new(target)}). {self._how_to_update(bridge)} {skip}</section>')
+        why = f" ({esc(release.withdrawn)})" if release.withdrawn else ""
+        head = f'<section><b class="bad">This version ({esc(__version__)}) was withdrawn</b> on pypi.org{why}. '
+        if target is None:
+            rest = (f"The image of {esc(release.waiting)}, which replaces it, is not out yet; this page says so "
+                    "once it is." if release.waiting else "There is no other release to go to yet.")
+        elif notices.pin_for(target):
+            rest = f"Go back to {esc(target)}. {self._how_to_update(bridge, pin=target)}"
+        else:
+            rest = f"Go to {esc(target)} ({self._whats_new(target)}). {self._how_to_update(bridge)}"
+        return head + rest + "</section>"
 
     def drift(self, settings: Settings) -> tuple[str, dict] | None:
         """How this page differs from the background bridge that runs now: "install" – it comes from
@@ -391,15 +432,17 @@ class UI:
         return self.page(session, "Locked", self.drift_note(*drift)
                          + '<section><p><a href="/">Back to the status</a></p></section>')
 
-    def update_available(self) -> str | None:
-        """PyPI at most once a day, and only when the update check is on."""
-        checked, latest = self._update
-        if time.time() - checked > 24 * 3600:
+    def update_available(self) -> notices.Release | None:
+        """pypi.org at most once a day – hourly while a container waits for the new image – and only
+        when the update check is on."""
+        checked, release = self._update
+        again = 3600 if release is not None and release.waiting else 24 * 3600
+        if time.time() - checked > again:
             try:
-                latest = self.newer_release() if self.settings().update_check else None
+                release = self.release_check() if self.settings().update_check else None
             except Exception:
-                latest = None
-            self._update = (time.time(), latest)
+                release = None
+            self._update = (time.time(), release)
         return self._update[1]
 
     # ---- the pages ----
@@ -431,7 +474,8 @@ class UI:
     def status(self, session: Session, query: dict, form: dict, note: str = "") -> str:
         settings = self.settings()
         parts: list[str] = [note] if note else []
-        latest = self.update_available()
+        release = self.update_available()
+        latest = notices.told(release, self._skipped(settings)) if release is not None else None
         installed = installed_version()
         drift = self.drift(settings)
         if drift is not None:
@@ -445,10 +489,9 @@ class UI:
                    f"<code>{esc(command_name())} ui</code> again")
             parts.append(f'<section><b class="warn">This page still runs {esc(__version__)}</b>, but '
                          f'{esc(installed)} is installed: {how}.</section>')
-        elif latest:
-            parts.append(f'<section><b class="warn">Version {esc(latest)} is out</b> (this is '
-                         f'{esc(__version__)}). '
-                         f'{self._how_to_update(drift[1] if drift and drift[0] == "install" else None)}</section>')
+        elif release is not None and (latest or release.withdrawn is not None):
+            parts.append(self._update_note(session, release, latest,
+                                           drift[1] if drift and drift[0] == "install" else None))
         store = Store(settings.data_dir)
         try:
             now = time.time()
@@ -797,7 +840,7 @@ class UI:
             return self.page(session, "Settings", f'{message}<section><p>These come from {where}; change them '
                              f'there.</p><table>{table}</table></section>{self._vmerge_backlog(session, settings)}'
                              f'{self._vmerge_power_backlog(session, settings)}'
-                             f'{self._test_form(session, settings)}')
+                             f'{self._test_form(session, settings)}{self._skipped_form(session, settings)}')
 
         def box(name: str, label: str, value: bool) -> str:
             return (f'<label><input type="checkbox" name="{name}" value="1"{" checked" if value else ""}> '
@@ -806,7 +849,8 @@ class UI:
                  f'value="{esc(settings.timezone.key)}" required></label>'
                  + box("imready4", "ImReady4's training advice into TrainingAdvice each morning", settings.imready4)
                  + box("hrvtrend", "Experimental: the HRV trend advice in its own field", settings.hrvtrend)
-                 + box("update_check", "Tell me when a new version is out (asks pypi.org once a day)",
+                 + box("update_check", "Tell me when a new version is out (asks pypi.org once a day; in a "
+                                       "container also hub.docker.com, whether its image is out)",
                        settings.update_check)
                  + box("intervals_notes", "A note in my Intervals calendar when Garmin needs a new sign-in",
                        settings.intervals_notes)
@@ -882,7 +926,7 @@ class UI:
         return self.page(session, "Settings", f'{message}<section>{self.form(session, "/settings", inner, "Save")}'
                          f'{hint}<p class="muted">Saved in {esc(settings.env_file)}</p></section>'
                          f'{self._vmerge_backlog(session, settings)}{self._vmerge_power_backlog(session, settings)}'
-                         f'{self._test_form(session, settings)}')
+                         f'{self._test_form(session, settings)}{self._skipped_form(session, settings)}')
 
     # ---- virtual rides merged while deleting was off ----
 
@@ -1038,6 +1082,39 @@ class UI:
                 f'{" checked" if settings.poll_mode == "adaptive" else ""}> Beta: learn when my activities usually '
                 'end and look at the pace above only then, less often otherwise – fewer requests for Intervals.icu'
                 '</label>')
+
+    def _skipped_form(self, session: Session, settings: Settings) -> str:
+        version = self._skipped(settings)
+        if not version:
+            return ""
+        return (f"<section><h2>Update hints</h2><p>Skipped: {esc(version)} – no hint about it; a newer version "
+                "is told again.</p>" + self.form(session, "/update/unskip", "", "Hints about every version again",
+                                                  light=True) + "</section>")
+
+    def update_skip(self, session: Session, query: dict, form: dict) -> str:
+        version = form.get("version", "")
+        if notices._version(version) is None:
+            raise Reply(400, "Not a version")
+        settings = self.settings()
+        store = Store(settings.data_dir)
+        try:
+            notices.skip(store, version)
+        finally:
+            store.close()
+        log.info("Update hint: %s skipped on the web page", version)
+        return self.status(session, {}, {}, note=f'<section><p class="ok">No more hints about {esc(version)}; a '
+                                                 'newer version is told again. <a href="/settings">Settings</a> '
+                                                 'undoes this.</p></section>')
+
+    def update_unskip(self, session: Session, query: dict, form: dict) -> str:
+        settings = self.settings()
+        store = Store(settings.data_dir)
+        try:
+            notices.unskip(store)
+        finally:
+            store.close()
+        log.info("Update hint: hints about every version again (web page)")
+        return self.settings_page(session, '<p class="ok">Hints about every new version again.</p>')
 
     def _test_form(self, session: Session, settings: Settings) -> str:
         if not alerts.channels(settings):
@@ -1630,7 +1707,8 @@ POST_PAGES = {"/garmin": "garmin_post", "/garmin/mfa": "garmin_mfa", "/settings"
               "/restart": "restart_post", "/actions/gear": "gear_post", "/actions/gear-apply": "gear_apply",
               "/actions/charts": "charts_post", "/actions/advice": "advice_post", "/actions/enrich": "enrich_post",
               "/actions/enrich-apply": "enrich_apply", "/poll-now": "poll_now",
-              "/actions/backfill": "backfill_post", "/actions/backfill-start": "backfill_start"}
+              "/actions/backfill": "backfill_post", "/actions/backfill-start": "backfill_start",
+              "/update/skip": "update_skip", "/update/unskip": "update_unskip"}
 
 
 def _activity_link(intervals_id: str) -> str:

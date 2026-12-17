@@ -15,7 +15,8 @@ folder, log), readable by you – or by the bridge's own service user – only.
 data there. Besides that, only when you set them up: your own mail server and/or an ntfy
 server for alerts – a push message carries a headline only; an e-mail also the details
 (which activity or day, the error) – and once a day pypi.org to look for a newer version
-(no personal data; `BRIDGE_UPDATE_CHECK=false` turns it off). With `BRIDGE_NOTIFY_URL` set, the
+(a container also hub.docker.com, whether its image is out; no personal data;
+`BRIDGE_UPDATE_CHECK=false` turns it off). With `BRIDGE_NOTIFY_URL` set, the
 tools at those addresses hear how many new activities there are and for which days wellness values
 were written, nothing more. No analytics, no
 telemetry, no third parties.

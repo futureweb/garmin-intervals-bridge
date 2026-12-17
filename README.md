@@ -205,6 +205,7 @@ run is exactly what `--apply` would send.
 | `backup [--from DATE [--to DATE]] [--scope …]` | Back up Garmin into the data folder, no Intervals needed: without `--from` what backup mode does every `BRIDGE_BACKUP_HOURS`, with `--from` the past. Runs next to a running bridge. |
 | `swap <id or link> [--method replace\|upload] [--apply]` | The original into Garmin's filtered copy of one activity, also an older one, or into an upload of your own of the same recording (see [Modes](#modes), *swap*). |
 | `notify-test` | Send a test e-mail / push message to the alert channels that are set up. |
+| `update [--skip \| --unskip]` | Is a newer version out? Asks pypi.org now and says what is new and how to update this install; installs nothing. `--skip`: no more hints about that version (a newer one is told again). |
 | `login` | Interactive Garmin sign-in (email, password, MFA). Only session tokens are stored. |
 | `personal-check` | Check the configured Personal API key and report HTTP statuses and token metadata without secrets. See [Personal API](docs/PERSONAL_API.md). |
 | `probe [--activity-id]` | Download and archive one original FIT. |
@@ -709,7 +710,7 @@ win. Relative paths in a settings file count from its folder.
 | `BRIDGE_HRVTREND_ENABLED` | `false` | `true`: write the experimental trend advice into `HRVTrendAdvice` each morning (see [docs/HRV_TREND.md](docs/HRV_TREND.md)) |
 | `BRIDGE_LOG_FILE` | | Also log to this file (5 MB, three old ones kept); `setup` sets `bridge.log` |
 | `BRIDGE_ALLOW_ADMIN` | `false` | Windows: `true` lets the bridge run in a window opened *as administrator* (refused otherwise: folders created there are closed to the background bridge; see [docs/WINDOWS.md](docs/WINDOWS.md)) |
-| `BRIDGE_UPDATE_CHECK` | `true` | Once a day, ask pypi.org for the newest version and log a hint with the update command; `false` turns it off |
+| `BRIDGE_UPDATE_CHECK` | `true` | Once a day, ask pypi.org for the newest version (a container also hub.docker.com, whether its image is out) and log a hint with what is new and the update command – on the web page with *Skip this version*; a version pypi.org withdrew is told even when skipped. `false` turns it off; `update` asks at once |
 | `BRIDGE_UI_PORT` | | `run` also serves the web page on this port (needs `BRIDGE_UI_PASSWORD`) |
 | `BRIDGE_UI_TRIGGER_TOKEN` | | Optional secret (24+ characters) for [Check now over HTTP](docs/WEB_PAGE.md#check-now-from-a-phone); not used with Home Assistant ingress |
 | `BRIDGE_UI_PASSWORD` | | Password for the web page next to `run`, or for `ui --host` other than 127.0.0.1; 8+ characters |
@@ -787,7 +788,7 @@ tokens and the API key readable by the service user only, the data
 directory is personal (routes, health data) and must never be committed or
 shared, dry run by default, no deletions – except Garmin's filtered copy in Intervals when you
 switch swap mode on with the `upload` method. The bridge talks to Garmin Connect, Intervals.icu, once a day pypi.org for
-the update hint, and the mail or ntfy server you set up for alerts – nothing else.
+the update hint (a container also hub.docker.com), and the mail or ntfy server you set up for alerts – nothing else.
 
 ## Legal note
 
