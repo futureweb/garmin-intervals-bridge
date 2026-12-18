@@ -23,7 +23,7 @@ from .enrich import (
     settled as summary_settled,
 )
 from .fit import NOT_FIT_SUFFIXES, InvalidFIT, NotFIT, decode_fit, sha256, validate_fit, wellness_bundle_index
-from .garmin import ESSENTIAL_ENDPOINTS, EXTRA_KEYS, GarminBlocked
+from .garmin import ESSENTIAL_ENDPOINTS, EXTRA_KEYS, GarminBlocked, _status_code
 from .intake import fit_intake_values, intake_values, write_intake
 from .intervals import rate_limited, refused
 from .mapping import (
@@ -77,6 +77,28 @@ def _not_a_fit(store: Store, gid: str, exc: BaseException, metrics: dict) -> boo
     store.record_activity(gid, "skipped")
     metrics["not_fit"] = metrics.get("not_fit", 0) + 1
     log.info("Activity %s: %s – nothing to add, archived and not asked again", gid, exc)
+    return True
+
+
+def _gone_from_garmin(garmin: Any, store: Store, gid: str, exc: BaseException, metrics: dict) -> bool:
+    """A 404 for an activity asked for by its id, and Garmin does not know the activity itself either: it
+    was deleted on Garmin Connect. Skipped for good, like a GPX – asking again every week would never
+    help, and the health check would name it every day. False for any other error, and when Garmin
+    still has the activity (then the 404 was about something else, and the usual retries apply)."""
+    if _status_code(exc) != 404:
+        return False
+    try:
+        garmin.activity(gid)
+    except GarminBlocked:
+        raise
+    except Exception as again:
+        if _status_code(again) != 404:
+            return False
+    else:
+        return False
+    store.record_activity(gid, "skipped")
+    metrics["gone"] = metrics.get("gone", 0) + 1
+    log.warning("Activity %s: Garmin answers 404 for it – deleted on Garmin Connect, not asked again", gid)
     return True
 
 
@@ -963,7 +985,7 @@ def _retry_overdue(garmin: Any, intervals: Any, store: Store, metrics: dict, lis
         except Exception as exc:
             if rate_limited(exc) is not None:          # Intervals asked for a break: the whole run pauses
                 raise
-            if _not_a_fit(store, gid, exc, metrics):
+            if _not_a_fit(store, gid, exc, metrics) or _gone_from_garmin(garmin, store, gid, exc, metrics):
                 continue
             attempts = _record_failure(store, gid, exc)
             metrics["failed"] += 1

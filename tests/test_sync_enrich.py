@@ -251,6 +251,86 @@ def test_a_failed_gpx_upload_outside_the_window_ends_its_retries(tmp_path):
     st.close()
 
 
+# --- an activity deleted on Garmin Connect (forum #281: "Personal API HTTP 404" every week) ----------
+
+class GarminGone:
+    """Garmin no longer has the activity: its file and its summary answer 404 (`exists` keeps the summary)."""
+
+    def __init__(self, exists=False, blocked=False):
+        self.exists, self.blocked, self.asked = exists, blocked, []
+
+    def original_fit(self, gid):
+        from garmin_intervals_bridge.personal import PersonalHTTPError
+        self.asked.append(("original_fit", gid))
+        raise PersonalHTTPError(404)
+
+    def activity(self, gid):
+        from garmin_intervals_bridge.personal import PersonalHTTPError, PersonalRateLimited
+        self.asked.append(("activity", gid))
+        if self.blocked:
+            raise PersonalRateLimited("60")
+        if self.exists:
+            return {"activityId": int(gid), "startTimeGMT": "2026-10-07 08:00:00"}
+        raise PersonalHTTPError(404)
+
+
+def _due(st, gid, error="PersonalHTTPError: Personal API HTTP 404", attempts=6):
+    for _ in range(attempts):
+        st.record_failure(gid, error)
+    st.db.execute("UPDATE activity SET next_retry=0 WHERE garmin_id=?", (gid,))
+    st.db.commit()
+
+
+def test_an_activity_deleted_on_garmin_connect_is_not_asked_again(tmp_path):
+    from garmin_intervals_bridge import health
+    from garmin_intervals_bridge.sync import _retry_overdue
+    st, g = Store(tmp_path), GarminGone()
+    _due(st, "25071794594")
+    metrics = {"failed": 0}
+    _retry_overdue(g, IntervalsFake(), st, metrics, set(), None, apply=True)
+    assert metrics == {"failed": 0, "gone": 1}
+    assert st.activity_status("25071794594") == "skipped" and st.failed_activities() == []
+    assert g.asked == [("original_fit", "25071794594"), ("activity", "25071794594")]
+    from test_given_up import cfg
+    assert not [f for f in health.silent_error_checks(cfg(tmp_path), st) if "failing repeatedly" in f["what"]]
+    _retry_overdue(g, IntervalsFake(), st, {"failed": 0}, set(), None, apply=True)
+    assert len(g.asked) == 2                                          # not asked again
+    st.close()
+
+
+def test_a_404_while_garmin_still_has_the_activity_keeps_the_retries(tmp_path):
+    from garmin_intervals_bridge.sync import _retry_overdue
+    st, g = Store(tmp_path), GarminGone(exists=True)
+    _due(st, "4242", attempts=1)
+    metrics = {"failed": 0}
+    _retry_overdue(g, IntervalsFake(), st, metrics, set(), None, apply=True)
+    assert metrics == {"failed": 1} and st.activity_status("4242") == "failed"
+    st.close()
+
+
+def test_garmin_blocking_the_confirmation_stops_the_run_and_books_nothing(tmp_path):
+    import pytest
+
+    from garmin_intervals_bridge.garmin import GarminBlocked
+    from garmin_intervals_bridge.sync import _retry_overdue
+    st, g = Store(tmp_path), GarminGone(blocked=True)
+    _due(st, "4242", attempts=1)
+    with pytest.raises(GarminBlocked):
+        _retry_overdue(g, IntervalsFake(), st, {"failed": 0}, set(), None, apply=True)
+    assert st.activity_status("4242") == "failed"
+    st.close()
+
+
+def test_an_update_does_not_bring_a_deleted_activity_back(tmp_path):
+    from garmin_intervals_bridge.store import VERSION_KEY
+    st = Store(tmp_path)
+    st.record_activity("25071794594", "skipped")
+    st.set_meta(VERSION_KEY, "0.14.1")
+    st.retry_after_update()
+    assert st.activity_status("25071794594") == "skipped" and st.failed_activities() == []
+    st.close()
+
+
 # --- Training Effect and load from Garmin's summary (an Edge 510 writes none into its file) ----------
 
 TE_ITEMS = ITEMS + [

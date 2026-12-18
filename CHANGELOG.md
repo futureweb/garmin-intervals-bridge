@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.14.2 — 2026-12-18
+
+An activity deleted on Garmin Connect is no longer asked for every week.
+
+### Fixed
+
+- **A deleted activity**: when the bridge can't fetch an activity, it tries again later – after 10 minutes, an
+  hour, 6 hours, a day, then once a week – because most errors go away on their own. An activity deleted on
+  Garmin Connect after it failed once never comes back, but the bridge didn't tell the two apart: it kept asking
+  once a week, and `health` named it every day as *failing repeatedly* (`Personal API HTTP 404`). Now, when
+  Garmin answers 404 for the activity's file and for the activity itself, the bridge logs it once and doesn't ask
+  again (thanks Bernd_Vantyghem). One already failing is due again right after the update and goes the same way.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out).
+
 ## 0.14.1 — 2026-12-17
 
 The update hint can skip a release and links what is new; in a container it waits until the image is out.
