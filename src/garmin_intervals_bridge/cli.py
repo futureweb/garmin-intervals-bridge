@@ -222,9 +222,10 @@ def build_parser() -> argparse.ArgumentParser:
                                "comma-separated list of endpoint keys (e.g. hill_score,race_predictions) to add to "
                                "days fetched before (with --force-wellness)")
     backfill.add_argument("--wellness-files", action="store_true",
-                          help="Wellness: mirror the device's original wellness files of each day (monitoring, sleep, "
-                               "HRV, Health Snapshots ...) into wellness-files/; one Garmin request per day, no "
-                               "Intervals")
+                          help="Wellness: mirror the device's original wellness files of each finished day "
+                               "(monitoring, sleep, HRV, Health Snapshots ...) into wellness-files/; one Garmin "
+                               "request per day, no Intervals. A day with only the files of its morning gets the "
+                               "complete ones")
     backfill.add_argument("--intake", action="store_true",
                           help="Activities: fluid (ml) and food (kcal) logged in Garmin, its sweat loss estimate "
                                "and from them fluid balance and sweat rate into the activity fields "
@@ -1200,7 +1201,8 @@ def main(argv: list[str] | None = None) -> int:
                     if start > end:
                         raise ValueError("--from must not be after --to")
                     if args.scope == "wellness" and args.wellness_files:
-                        # only finished days: today's files are fetched with its final read, complete
+                        # only finished days: today's files come after the morning read (so far) and with its
+                        # final read (complete)
                         today = datetime.now(settings.timezone).date()
                         days = [start + timedelta(days=n) for n in range((end - start).days + 1)
                                 if start + timedelta(days=n) < today]

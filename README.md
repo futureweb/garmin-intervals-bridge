@@ -80,7 +80,7 @@ and builds your own summit log. It runs next to the bridge with the same setting
 | **Target** | Your Intervals custom activity fields and custom streams, defined by you, read from your own definitions | Native Intervals wellness fields first, private `Garmin…` custom fields for the rest |
 | **Examples** | Stamina / Potential Stamina streams, Recovery Time, VO₂max, Performance Condition, Sweat Loss, fluid and food logged with fluid balance and sweat rate, Aerobic/Anaerobic Effect, Stamina at start/end, EPOC, Training Load, grade-adjusted speed | SpO₂, respiration, sleeping HR, resting HR, HRV (+5-min high, 7-day avg), sleep seconds/score/quality/stages, Body Battery max/min/charged/drained, training readiness, recovery time, acute and chronic load and their ratio, stress (average, max, minutes in rest/low/medium/high, activity and unmeasured time), intensity minutes, floors, steps, hydration, sweat loss, weight, body fat, kcal consumed, total and active burn, carbohydrates, protein, fat (g and kcal), endurance & hill scores, fitness age, race predictions, VO₂max (run/bike) |
 | **Rule** | Only what the partner copy lacks; aligned by timestamp; idempotent | Only empty values; locked days skipped; today's running totals wait until tomorrow, today's resting HR is the night's until then |
-| **Archive** | Original + partner copy of every activity, Garmin's summary, weather, gear, splits | Raw JSON of every endpoint and the watch's original wellness files (Health Snapshots included), every day |
+| **Archive** | Original + partner copy of every activity, Garmin's summary, weather, gear, splits | Raw JSON of every endpoint and the watch's original wellness files (Health Snapshots included), every day – today's from the morning on |
 
 Version 0.12.15. Verified end to end on one account (fenix 8, Edge 1040); what changed
 when is in the [CHANGELOG](CHANGELOG.md), where it goes next in the
@@ -326,7 +326,13 @@ night's sleep there, it reads those endpoints once, typically within ten
 minutes of the watch sync, and asks twice more for Training Readiness if that
 lags behind. Recovery time, acute load, endurance and hill scores, cycling
 VO₂max, fitness age and race predictions arrive in the morning as Garmin
-sees them then; the day's final read replaces them with the evening's. A finished
+sees them then; the day's final read replaces them with the evening's. Right
+after the morning read the bridge also downloads today's original wellness
+files once. Garmin files the night under the day you wake up, so the sleep
+file (`SLEEP_DATA.fit`, with the sleep scores) is on disk the same morning,
+not a day later. If it is not in them yet, the bridge asks again after one and
+two hours, then leaves it to the final read. These files are kept until the
+day is over; the final read replaces them with the complete ones. A finished
 day is read in full once the device has synced after it ended, so its
 totals are complete; a night-time phone sync is enough. If Garmin fails an
 endpoint at that read, the day is read again after one and two more hours,
@@ -334,7 +340,8 @@ and the third read writes what Garmin has; an answer that cannot be read, or
 the same HTTP error as on the day before, holds nothing back. Without the official
 wellness sync, Garmin itself is checked at a few fixed times in the morning,
 and a day that never sees a sync is read anyway at 20:00 the day after. A
-normal day costs about 80 Garmin requests, plus a few per new activity.
+normal day costs about 80 Garmin requests (today's files in the morning are
+one of them), plus a few per new activity.
 
 Native Intervals fields filled when empty: `restingHR`, `hrv`, `sleepSecs`,
 `sleepScore`, `sleepQuality`, `readiness`, `vo2max`, `steps`, `floorsClimbed`,

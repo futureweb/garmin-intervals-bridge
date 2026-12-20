@@ -199,6 +199,7 @@ def test_personal_capabilities_no_readiness_files_or_extras_retries(settings):
             wellness_check(settings, p, intervals, store, apply=False, now=at(hour))
         assert p.reads == reads
         assert not any("trainingreadiness" in x or "/files/wellness" in x for x in p.gets)
+        assert store.get_meta(f"wellness:early_files:{DAY}:tries") is None     # today's files: never asked
         assert mirror_wellness_files(DAY, p, store) == "unsupported"
         assert store.load_wellness_index(DAY) is None        # unsupported is not a successful empty download
         assert sync_wellness_files(settings, p, store, days=[DAY])["unsupported"] == 1
@@ -226,6 +227,7 @@ def test_hybrid_scheduled_hrv_continues_and_deferred_days_recover(settings):
         reads = len(p.reads)
         wellness_check(settings, g, intervals, store, apply=True, now=at(9))
         assert len(p.reads) == reads and len(direct.calls) == 1
+        assert store.get_meta(f"wellness:early_files:{DAY}:tries") is None     # no files while direct is down
         recovered = HybridGarminSource(Direct(), Personal(settings.data_dir))
         wellness_check(settings, recovered, intervals, store, apply=False, now=at(10))
         assert not store.get_meta(f"deferred:wellness:{yesterday}")

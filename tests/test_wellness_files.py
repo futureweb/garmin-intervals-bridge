@@ -116,9 +116,11 @@ def test_the_scheduled_run_mirrors_the_files_of_a_finished_day(tmp_path):
     s = SimpleNamespace(data_dir=tmp_path, timezone=ZoneInfo("Europe/Vienna"), wellness_days=2,
                         wellness_profile="all")
     m = wellness_check(s, g, i, st, apply=True, now=at(10, 0), throttle=True)
-    assert g.files == [DAY] and m["files"] == 0                    # Garmin had none: recorded
+    today = date(2026, 10, 10)
+    assert sorted(g.files) == [DAY, today] and m["files"] == 0     # Garmin had none: recorded (and none for today
+    assert st.load_wellness_index(today) is None                   # so far: nothing kept, asked again at 11:00)
     wellness_check(s, g, i, st, apply=True, now=at(10, 30), throttle=True)
-    assert g.files == [DAY] and len(i.gets) == 1                   # nothing left to do
+    assert sorted(g.files) == [DAY, today] and len(i.gets) == 1    # nothing left to do
     st.close()
 
 

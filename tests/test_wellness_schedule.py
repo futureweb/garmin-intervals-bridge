@@ -120,29 +120,29 @@ def test_official_sleep_triggers_exactly_one_morning_read(tmp_path):
 
 
 def test_a_snapshot_import_during_the_day_is_put_back_the_same_day(tmp_path):
-    import io
-    import zipfile
-
-    from test_wellness_files import snapshot_fit
+    from test_fit import build_fit
+    from test_wellness_files import bundle, snapshot_fit
     st, g, i = fresh(tmp_path)
     g.sleep = g.readiness = True
     i.records[TODAY] = {"sleepSecs": 28080, "hrv": 38, "restingHR": 49}
-    run(tmp_path, st, g, i, at(8, 0))                          # morning: the night is HRV 38, resting HR 49
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("1_ACTIVITY.fit", snapshot_fit())           # RMSSD 37, HR 63
     asked = []
-    g.wellness_files = lambda day: asked.append(day) or buf.getvalue()
+    night = bundle([("1_SLEEP_DATA.fit", build_fit())])
+    g.wellness_files = lambda day: (asked.append(day) or night) if day == TODAY else None   # yesterday: none
+    run(tmp_path, st, g, i, at(8, 0))                          # morning: the night is HRV 38, resting HR 49
+    assert asked == [TODAY]                                    # today's files so far, for the night's sleep file
+    later = bundle([("1_SLEEP_DATA.fit", build_fit()), ("2_ACTIVITY.fit", snapshot_fit())])   # RMSSD 37, HR 63
+    g.wellness_files = lambda day: asked.append(day) or later
     run(tmp_path, st, g, i, at(10, 0))
-    assert asked == []                                         # nothing moved: Garmin not asked
+    assert asked == [TODAY]                                    # nothing moved: Garmin not asked
     i.records[TODAY].update({"hrv": 37, "restingHR": 63})      # the official integration imported the snapshot
     m = run(tmp_path, st, g, i, at(10, 40))
-    assert asked == [TODAY] and m["snapshot_fixes"] == 1
+    assert asked == [TODAY, TODAY] and m["snapshot_fixes"] == 1
     assert i.records[TODAY]["hrv"] == 38 and i.records[TODAY]["restingHR"] == 49
     assert i.records[TODAY]["GarminSnapshotRMSSD"] == 37 and i.records[TODAY]["GarminSnapshotHR"] == 63
-    assert st.load_wellness_index(TODAY) is None               # the running day's files are not kept yet
+    index = st.load_wellness_index(TODAY)                      # the running day's files so far, kept as a partial
+    assert index["partial"] and index["files"] == 2 and index["health_snapshots"][0]["hrv_rmssd"] == 37
     run(tmp_path, st, g, i, at(11, 0))
-    assert asked == [TODAY]                                    # back to the night's values: nothing to do
+    assert asked == [TODAY, TODAY]                             # back to the night's values: nothing to do
     st.close()
 
 

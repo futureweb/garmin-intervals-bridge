@@ -78,7 +78,10 @@ rate, respiration, stress, SpO₂ readings, overnight HRV, sleep, skin
 temperature, Health Snapshots and a few dozen undocumented Garmin messages);
 `wellness-files/<day>.json` lists what is inside, with every FIT file
 CRC-checked and each Health Snapshot summarised (heart rate, RMSSD and SDRR,
-respiration, SpO₂, stress). `snapshot-account` adds what is not a time
+respiration, SpO₂, stress). Today's files are kept from the morning on, as
+far as the watch has synced; their index says so with `"partial": true` and
+`"until"` (the end of the day), and the day's final read replaces them with
+the complete files. `snapshot-account` adds what is not a time
 series (profile, settings, devices, zones, gear, personal records, badges,
 goals, workouts, training plans with their details, the calendar, Garmin's
 FTP and running tolerance of the recent weeks) as `raw/account/<date>.json`;
@@ -92,7 +95,9 @@ extras (in upload mode the upload run does both), so `--archive-only` is only
 ever needed for the past; run against an older archive, it adds just what an
 entry lacks (the splits, for example). Weather and gear that Garmin has not
 attached yet are asked for again on the next run during the activity's first
-two days. A finished day's wellness files are fetched with its final read,
+two days. Today's wellness files so far are fetched right after the morning
+read, for the night's sleep file (one request; up to three if the sleep file
+is not in them yet); a finished day's complete files come with its final read,
 one request per day.
 
 A backfilled wellness day costs 15 Garmin requests (12 with `--endpoints essential`, about 30 with

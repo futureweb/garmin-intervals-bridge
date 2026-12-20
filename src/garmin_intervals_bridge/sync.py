@@ -518,33 +518,51 @@ def backfill_intake(intervals: Any, store: Store, *, start: date, end: date, app
 
 
 def files_missing(store: Store, day: date, now: datetime | None = None) -> bool:
-    """No original files of this day on disk – or Garmin said "none" before a late device sync
-    could have brought them (within two days of the day): worth asking once more."""
+    """No original files of this day on disk – or only those of the morning (kept while the day runs,
+    until it is over) – or Garmin said "none" before a late device sync could have brought them (within
+    two days of the day): worth asking once more."""
     index = store.load_wellness_index(day)
     if index is None:
         return True
-    if index.get("files"):
+    now = now or datetime.now(timezone.utc)
+    if index.get("partial") and not index.get("final_none"):
+        try:
+            return now >= datetime.fromisoformat(str(index.get("until")))
+        except (TypeError, ValueError):
+            return True
+    if index.get("files") and not index.get("final_none"):
         return False
     try:
-        fetched = datetime.fromisoformat(str(index.get("fetched")))
+        fetched = datetime.fromisoformat(str(index.get("final_none") or index.get("fetched")))
     except ValueError:
         return False
     late = datetime.combine(day + timedelta(days=2), datetime.min.time(), tzinfo=timezone.utc)
-    return fetched < late <= (now or datetime.now(timezone.utc))
+    return fetched < late <= now
 
 
-def mirror_wellness_files(day: date, garmin: Any, store: Store) -> str:
+def _utc_now(now: datetime | None = None) -> str:
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def mirror_wellness_files(day: date, garmin: Any, store: Store, now: datetime | None = None) -> str:
     """Keep the device's original wellness files of a finished day: `on_disk`, `saved`, or
-    `none` when Garmin has no files for it (recorded too; asked once more if that came early)."""
+    `none` when Garmin has no files for it (recorded too; asked once more if that came early).
+    The files kept this morning (see keep_running_day_files) are replaced by the complete ones;
+    if Garmin has none now, they stay."""
     if not supports(garmin, "wellness_files"):
         return "unsupported" if getattr(garmin, "source", "direct") == "personal" else "deferred"
-    if not files_missing(store, day):
+    if not files_missing(store, day, now):
         return "on_disk"
     data = garmin.wellness_files(day)
     if not supports(garmin, "wellness_files"):
         return "deferred"
-    fetched = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    fetched = _utc_now(now)
     if not data:
+        old = store.load_wellness_index(day)
+        if old and old.get("partial") and old.get("files"):
+            store.save_wellness_files(day, None, {**old, "final_none": fetched})     # the ZIP stays as it is
+            log.info("Wellness files of %s: Garmin has none now; the files of the morning stay", day)
+            return "none"
         store.save_wellness_files(day, None, {"files": 0, "kinds": {}, "invalid": [], "health_snapshots": [],
                                               "fetched": fetched})
         return "none"
@@ -554,6 +572,34 @@ def mirror_wellness_files(day: date, garmin: Any, store: Store) -> str:
         log.warning("Wellness files of %s: %d of %d failed the FIT check; kept as delivered",
                     day, len(index["invalid"]), index["files"])
     return "saved"
+
+
+def night_files_on_disk(store: Store, day: date) -> bool:
+    """Whether the files kept for the day include the night's sleep file (SLEEP_DATA, with the sleep scores)."""
+    return bool(((store.load_wellness_index(day) or {}).get("kinds") or {}).get(NIGHT_FILE_KIND))
+
+
+def keep_running_day_files(day: date, data: bytes | None, store: Store, tz: Any,
+                           now: datetime | None = None) -> str:
+    """Keep today's original files as far as the device has synced: `night` once the night's sleep
+    file is among them, `no-night` before that, `none` when Garmin has none yet.
+
+    Garmin files the night under the day you wake up, so the sleep file (with the sleep scores) is
+    in today's files, not yesterday's. They are kept as a partial until the day is over; then the final
+    read replaces them with the complete files. A later download replaces an earlier one of the same
+    day only if it has at least as many files."""
+    if data:
+        index = {**wellness_bundle_index(data), "fetched": _utc_now(now), "partial": True,
+                 "until": datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=tz).isoformat()}
+        old = store.load_wellness_index(day)
+        if index["files"] and (old is None or (old.get("partial") and int(old.get("files") or 0) <= index["files"])):
+            store.save_wellness_files(day, data, index)
+            if index["invalid"]:
+                log.warning("Wellness files of %s so far: %d of %d failed the FIT check; kept as delivered",
+                            day, len(index["invalid"]), index["files"])
+    if night_files_on_disk(store, day):
+        return "night"
+    return "no-night" if data else "none"
 
 
 def sync_wellness_files(settings: Settings, garmin: Any, store: Store, *, days: list[date],
@@ -1283,6 +1329,11 @@ MORNING_BACKOFF_MINUTES = (30, 60, 120, 240)
 READINESS_RETRIES, READINESS_RETRY_MINUTES = 2, 30
 VERIFY_BACKOFF_MINUTES = (60, 120, 240)
 FINAL_ANYWAY_HOUR = 20          # a past day is read at 20:00 the day after, synced or not
+# Today's original files, once the night is read (20.12.2026, GwenBZH in the forum): Garmin files the night under
+# the day you wake up, so its sleep file (SLEEP_DATA.fit, the sleep scores) came with the finished day, a day late.
+NIGHT_FILE_KIND = "SLEEP_DATA"
+EARLY_FILES_TRIES = 3                       # today's files: the first download and two more ...
+EARLY_FILES_RETRY_MINUTES = (60, 120)       # ... this much later, while the night's sleep file is not in them
 
 
 def _positive(value: Any) -> bool:
@@ -1350,6 +1401,46 @@ def _wellness_metrics() -> dict:
             "intervals_checks": 0, "sync_checks": 0, "morning": 0, "final": 0, "files": 0}
 
 
+def _early_files_due(garmin: Any, store: Store, day: date, morning: str | None, now_ts: float) -> bool:
+    """Today's night is read, its sleep file is not on disk yet, and a download of today's files is due."""
+    key = f"wellness:early_files:{day}"
+    return (supports(garmin, "wellness_files") and bool(morning) and morning != "direct-pending"
+            and not night_files_on_disk(store, day)
+            and int(store.get_meta(f"{key}:tries") or 0) < EARLY_FILES_TRIES and _due(store, key, now_ts))
+
+
+def early_files(day: date, keep: Any, store: Store, now: datetime, metrics: dict) -> str:
+    """Download today's files once the night is read, for the night's sleep file (sleep scores the same
+    morning instead of the next): kept as a partial until the day is over. Without the sleep file yet,
+    asked again 60 and 120 minutes later, then left to the final read. A failure is logged and tried
+    again the same way; it never ends the run (the morning values are written before)."""
+    key, now_ts = f"wellness:early_files:{day}", now.timestamp()
+    try:
+        state = keep()                                       # keep_running_day_files' answer, or "deferred"
+    except GarminBlocked:
+        raise
+    except Exception as exc:
+        due = _backoff(store, key, EARLY_FILES_RETRY_MINUTES, now_ts)
+        log.warning("Today's wellness files (%s) not downloaded: %s; trying again from %s", day, _error_name(exc),
+                    _from(due, now))
+        return "failed"
+    if state == "deferred":                                  # the direct login went down meanwhile: no try used
+        return state
+    if state == "night":
+        metrics["files_today"] = 1
+        log.info("Today's wellness files so far (%s) kept: the night's sleep file is in; the complete files "
+                 "follow after the day", day)
+        return state
+    due = _backoff(store, key, EARLY_FILES_RETRY_MINUTES, now_ts)
+    if int(store.get_meta(f"{key}:tries") or 0) < EARLY_FILES_TRIES:
+        log.info("Today's wellness files (%s): the night's sleep file is not in them yet; asking again from %s",
+                 day, _from(due, now))
+    else:
+        log.info("Today's wellness files (%s): no sleep file of the night after %d tries; the complete files "
+                 "follow after the day", day, EARLY_FILES_TRIES)
+    return state
+
+
 def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store, *, apply: bool,
                    now: datetime | None = None, lookback: int | None = None, throttle: bool = True) -> dict:
     """The scheduled wellness run; cheap enough to be called with every poll.
@@ -1360,6 +1451,9 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     read exactly once (Training Readiness gets two more tries if it lags behind).
     Without that signal (official wellness sync off, or Intervals no longer passing
     Garmin data through its API) Garmin itself is checked at a few fixed times.
+
+    Today's original files: once the night is read, today's files so far are downloaded once
+    (one Garmin request), for the night's sleep file; kept as a partial until the day is over.
 
     Past days: read in full once the device has synced after the day ended, so the
     day's totals are complete; that is proven by today's sleep, or by Garmin's last
@@ -1409,7 +1503,7 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
                      and _due(store, readiness_key, now_ts))
     files_due = [d for d in past if supports(garmin, "wellness_files")
                  and (not store.get_meta(f"deferred:wellness:{d}") or d in resumed)
-                 and store.get_meta(f"wellness:final:{d}") and files_missing(store, d)
+                 and store.get_meta(f"wellness:final:{d}") and files_missing(store, d, now)
                  and _due(store, f"wellness:files:{d}", now_ts)]
     unwritten = [d for d in past + [current]
                  if apply and (state := store.wellness_state(d))[0] and not state[1]
@@ -1428,8 +1522,9 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
         return bool(apply and not store.get_meta(balance_key) and store.get_meta(f"wellness:final:{yesterday}")
                     and store.wellness_state(yesterday)[1] is not None)
     balance_due = balance_ready()
+    early_due = _early_files_due(garmin, store, current, morning, now_ts)
     if (morning and not watching and not pending_past and not readiness_due and not unwritten and not files_due
-            and not advice_due and not balance_due):
+            and not advice_due and not balance_due and not early_due):
         return metrics
     last = float(store.get_meta("wellness:check") or 0)        # the time of the last check, as the caller has it
     if throttle and not unwritten and not files_due and last and 0 <= now_ts - last < CHECK_MINUTES * 60 - 5:
@@ -1465,7 +1560,7 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     def mirror(day: date) -> bool:
         """The device's original files of a finished day; True when they were just saved."""
         try:
-            saved = mirror_wellness_files(day, garmin, store) == "saved"
+            saved = mirror_wellness_files(day, garmin, store, now) == "saved"
         except GarminBlocked:
             raise
         except Exception as exc:
@@ -1532,6 +1627,16 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
 
     if morning and morning != "direct-pending":
         synced = True                    # Garmin has today's sleep: the device synced after midnight
+    today_cache: dict = {}
+
+    def keep_today() -> str:
+        """Today's files as far as the device has synced, kept as a partial; downloaded at most once per run."""
+        if "state" not in today_cache:
+            data = today_cache["data"] = garmin.wellness_files(current)
+            today_cache["state"] = (keep_running_day_files(current, data, store, tz, now)
+                                    if supports(garmin, "wellness_files") else "deferred")
+        return today_cache["state"]
+
     night = json.loads(store.get_meta(night_key) or "{}")
     shown = record.get("hrv")
     if (supports(garmin, "wellness_files") and morning and _positive(night.get("hrv"))
@@ -1539,10 +1644,11 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
             and store.get_meta(snapshot_key) != str(shown)):
         # Intervals' HRV moved away from the night's: the official integration has just written a Health
         # Snapshot over it (it does so for resting HR too). Today's files say which values were the snapshot's;
-        # they are only read here, the final read keeps the complete day.
+        # they are kept as today's files so far, the final read keeps the complete day.
         metrics["snapshot_checks"] = metrics.get("snapshot_checks", 0) + 1
         try:
-            files = garmin.wellness_files(current)
+            keep_today()
+            files = today_cache["data"]
             snapshots = wellness_bundle_index(files)["health_snapshots"] if files else []
             if snapshots and (raw := store.load_snapshot(current)) is not None:
                 raw = {**raw, "data": {**(raw.get("data") or {}), "health_snapshots": snapshots}}
@@ -1555,8 +1661,12 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
             if rate_limited(exc) is not None:          # Intervals asked for a break: the whole run pauses
                 raise
             metrics["failed"] += 1
+            if "state" not in today_cache:
+                today_cache["failed"] = True         # the download itself failed: not asked again in this run
             log.warning("Health Snapshot check of %s not done: %s; again at the next check", current,
                         _error_name(exc))
+    if "failed" not in today_cache and _early_files_due(garmin, store, current, morning, now_ts):
+        early_files(current, keep_today, store, now, metrics)
     verify_key = f"wellness:verify:{current}"
     source = getattr(garmin, "source", "direct")
     if (source in ("direct", "hybrid") and pending_past and not synced and touched

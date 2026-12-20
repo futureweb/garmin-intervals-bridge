@@ -171,7 +171,7 @@ definitions with the same code are reused, never changed.
 | `GarminSleepRespirationLowest`, `…Highest` | `sleep.dailySleepDTO.lowest/highestRespirationValue` | both | ✓ (from the hourly averages: 1–2 breaths/min wider than Garmin Connect shows) |
 | `GarminSleepBodyBatteryChange` | `sleep.bodyBatteryChange` (may be negative) | both | – |
 | `GarminHRVBaselineLow`, `…High` | `hrv.hrvSummary.baseline.balancedLow/balancedUpper` (Garmin's "balanced" band) | both | ✓ |
-| `GarminSnapshotHR`, `…RMSSD`, `…SDRR`, `…Respiration`, `…SpO2`, `…Stress` | the day's first Health Snapshot, from the device's original wellness files (session averages) | both | – |
+| `GarminSnapshotHR`, `…RMSSD`, `…SDRR`, `…Respiration`, `…SpO2`, `…Stress` | the day's first Health Snapshot, from the device's original wellness files (session averages); with the day's final read, or the same day once today's files from the morning include it | both | – |
 | `GarminSleepSpO2Avg`, `GarminSleepRespirationAvg` | the same night averages as native `spO2` / `respiration`, under Garmin's name | both | ✓ |
 | `GarminStepsGoal`, `GarminHydrationGoalLitres` | targets, not measurements | `all` only | ✓ |
 | `GarminAchievableFitnessAge` | derived from fitness age | `all` only | ✓ |

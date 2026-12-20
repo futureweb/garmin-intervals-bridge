@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.14.3 — 2026-12-20
+
+Last night's sleep file is in the archive the same morning, not a day later.
+
+### Added
+
+- **Today's wellness files in the morning**: Garmin files a night under the day you wake up, so the watch's sleep
+  file (`SLEEP_DATA.fit`, with the sleep scores) is part of today's original wellness files. The bridge only kept
+  the files of finished days, so last night's sleep file came a day late. Now, right after the morning read, it
+  downloads today's files as far as the watch has synced – one more Garmin request a day. If the sleep file is not
+  in them yet, it asks again after one and two hours, then leaves it to the final read. The files are kept until
+  the day is over (`"partial": true` in `wellness-files/<day>.json`); the final read replaces them with the
+  complete ones. If Garmin has none by then, the morning's stay (thanks GwenBZH).
+
+Not with the Personal API, which has no wellness files; in hybrid mode only while the direct sign-in works. Backup
+mode keeps finished days, as before. There is no setting.
+
+### Changed
+
+- **Health Snapshot check**: when a Health Snapshot replaces the night's HRV in Intervals during the day, the
+  bridge downloads today's files to put the night's values back. It used to throw them away; it now keeps them as
+  today's files so far, and a retry for the sleep file due in the same run uses the same download.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out).
+
 ## 0.14.2 — 2026-12-18
 
 An activity deleted on Garmin Connect is no longer asked for every week.
