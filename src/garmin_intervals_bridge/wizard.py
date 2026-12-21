@@ -251,6 +251,8 @@ def _timezone(p: Prompt, saved: str) -> str:
 
 
 def _personal_settings(p: Prompt, settings: Settings, save) -> Settings:
+    p.say("Most people answer N here and sign in with their Garmin account next; that covers everything.\n"
+          "A Personal API key is Garmin's official interface for your own data, an option if you have created one.")
     if p.yes("Use a Garmin Personal API key (optional)?", default=bool(settings.garmin_personal_api_key)):
         p.say("Create a key in Garmin Connect: "
               "https://developer.garmin.com/gc-developer-program/personal/personal-api/\n"
@@ -358,17 +360,19 @@ def _extras(p: Prompt, saved: dict[str, str], intervals: Any, gear_config: dict 
     out["hrvtrend"] = p.yes("Experimental: a training advice from your 7-day HRV trend, in its own field?",
                             default=saved.get("BRIDGE_HRVTREND_ENABLED", "").lower() == "true")
     out["charts"] = p.yes("Add charts for the Garmin values to your Intervals Fitness page?", default=True)
-    p.say("Garmin sends Intervals a filtered file. The bridge completes it (the default) - or it swaps it for\n"
-          "the original right after it arrives: Intervals then holds the complete file, and its 'Reprocess file'\n"
-          "keeps everything. The original goes into the same activity: its notes, RPE, comments and edited\n"
-          "intervals stay, nothing is deleted, nothing on Garmin Connect is touched.")
-    out["swap"] = p.yes("Swap Garmin's copy for the original?",
+    p.say("Garmin's own sync sends Intervals a filtered file of each activity: some of your watch's data is left\n"
+          "out. The bridge adds what is missing (the default) - or it swaps that file for the original from your\n"
+          "watch right after it arrives: Intervals then holds the complete file, and its 'Reprocess file' keeps\n"
+          "everything. The original goes into the same activity: its notes, RPE, comments and edited intervals\n"
+          "stay, nothing is deleted, nothing on Garmin Connect is touched.")
+    out["swap"] = p.yes("Swap Garmin's filtered file for the original from your watch?",
                         default=saved.get("BRIDGE_SWAP", "").lower() == "true")
     virtual = _virtual_rides(intervals)
     if virtual:
-        p.say(f"{virtual} of your rides in the last 90 days came from Zwift, MyWhoosh or the like. When your Garmin\n"
-              "recorded the same session, the bridge can put their route - distance, speed, elevation, position -\n"
-              "into the Garmin ride; the Garmin file and all its data stay as they are.")
+        p.say(f"{virtual} of your rides in the last 90 days came from Zwift, MyWhoosh or the like. This only matters\n"
+              "if your Garmin (watch or bike computer) recorded the same session too: then the bridge can put the\n"
+              "virtual ride's route - distance, speed, elevation, position - into the Garmin ride; the Garmin file\n"
+              "and all its data stay as they are. Garmin not running on those rides? Then answer N.")
         out["virtual_merge"] = p.yes("Merge virtual rides into the Garmin recording?",
                                      default=saved.get("BRIDGE_VIRTUAL_MERGE", "").lower() == "true")
     return out
@@ -583,7 +587,8 @@ def _run(p: Prompt, client: Callable[[str], Any], garmin_source: Callable[..., A
         running = False
         try:
             with single_instance(settings.data_dir, ("activities", "wellness")):
-                p.say("Trial run, nothing is written yet ...")
+                p.say("Trial run, nothing is written yet. The lines below are only a preview of what the bridge\n"
+                      "would do; nothing in them needs an answer ...")
                 for line in _describe_trial(trial(settings, garmin, intervals, store)):
                     p.say(line)
         except InstanceBusy:

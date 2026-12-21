@@ -21,7 +21,7 @@ configuration:
     name: Write to Intervals
     description: Off = a dry run that only logs what it would do. Switch on once the log looks right.
   swap:
-    name: Swap Garmin's copy for the original
+    name: Swap Garmin's filtered file for the original
     description: >-
       Puts your original file in place of the filtered copy Garmin's import created in Intervals. "Reprocess
       file" then keeps everything; nothing on Garmin Connect is touched.

@@ -29,7 +29,9 @@ py -m garmin_intervals_bridge setup
 ```
 
 It asks, one question at a time (not on Intervals.icu? answer **2** to the first question for a
-[backup of your Garmin data](BACKUP.md) – no key needed):
+[backup of your Garmin data](BACKUP.md) – no key needed). Not sure about a question? Press Enter: the
+capital letter in `[Y/n]` or `[y/N]` is the suggested answer, and running `setup` again changes any
+answer later.
 
 1. **Your Intervals.icu API key** – in Intervals.icu under *Settings →
    Developer Settings → API key*. Copy it and paste it into PowerShell
@@ -37,18 +39,31 @@ It asks, one question at a time (not on Intervals.icu? answer **2** to the first
    instead – on a trackpad a right-click is a two-finger tap); it is not shown
    while you paste, then press Enter. The bridge checks it right away and greets you by name.
 2. **Your time zone** – it shows the one Windows uses; Enter if it is right.
-3. **Garmin Connect** – your e-mail, password and, if Garmin asks, the MFA
+3. **Garmin Connect** – first whether to use a *Garmin Personal API key*:
+   answer **N** unless you have created one ([what it is](PERSONAL_API.md)).
+   Then your e-mail, password and, if Garmin asks, the MFA
    code. The password is used for this one sign-in and not stored; the
    session renews itself for about a year.
 4. **Extras** – your Garmin gear (bikes, shoes) on the Intervals activities,
-   charts for the Garmin values, ImReady4's training advice if you use it.
+   charts for the Garmin values, ImReady4's training advice if you use it, and
+   two choices for your activities:
+   - *Swap Garmin's filtered file for the original?* Garmin's own sync leaves
+     some of your watch's data out of the file it sends to Intervals. **N**
+     (the default): the bridge adds what is missing. **y**: the original file
+     from your watch goes into the same activity; notes, RPE and edited
+     intervals stay.
+   - *Merge virtual rides into the Garmin recording?* – only asked if you ride
+     Zwift, MyWhoosh or the like. **y** only if your Garmin recorded those
+     sessions too: the Garmin ride then gets the virtual route (distance,
+     speed, elevation, position). Otherwise **N**.
 5. **When the bridge needs you** – Garmin wants a new sign-in, or something
    has been failing for a day: besides a note in your Intervals calendar, an
    e-mail (sent from your own mailbox; Gmail and iCloud need an app password,
    GMX and web.de "POP3/IMAP access" switched on) and/or a push message on
    your phone (the free app *ntfy*, no account). Each gets a test message.
 6. **A trial run** that changes nothing and tells you what the bridge would
-   do. Answer **y** to start it for real: it writes to Intervals from now on
+   do. The lines it prints (some start with `INFO`) are only a preview;
+   nothing in them needs an answer. Answer **y** to start it for real: it writes to Intervals from now on
    and starts by itself whenever you log in to Windows.
 
 That's it. Everything lives in the folder `GarminBridge` in your user folder

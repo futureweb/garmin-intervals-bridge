@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.14.4 — 2026-12-21
+
+Clearer questions in `setup`.
+
+### Changed
+
+- **Setup texts**: four questions said too little for someone setting up the bridge for the first time (thanks
+  Howie). The *Personal API key* question now says that most people answer N and sign in with their Garmin
+  account next. The swap question explains what Garmin's own sync leaves out and is now *Swap Garmin's filtered
+  file for the original from your watch?* (the setting has the same name on the web page, in Home Assistant and
+  on Unraid). The virtual-ride question says it only matters if your Garmin recorded the Zwift or MyWhoosh
+  session too. The trial run says its lines are only a preview that needs no answer.
+- **Mac and Windows guides**: step 3 names the Personal API key question, step 4 the swap and the virtual-ride
+  merge, step 6 the preview lines; and pressing Enter takes the suggested answer.
+
+No change to what the bridge does; your settings stay as they are.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out).
+
 ## 0.14.3 — 2026-12-20
 
 Last night's sleep file is in the archive the same morning, not a day later.

@@ -824,7 +824,7 @@ class UI:
                     ("Time zone", settings.timezone.key), ("ImReady4 advice", settings.imready4),
                     ("HRV trend advice", settings.hrvtrend), ("Update hint", settings.update_check),
                     ("Calendar note when Garmin needs a sign-in", settings.intervals_notes),
-                    ("Swap Garmin's copy for the original", f"{settings.swap} ({settings.swap_method})"
+                    ("Swap Garmin's filtered file for the original", f"{settings.swap} ({settings.swap_method})"
                      if settings.swap else settings.swap),
                     ("Merge virtual rides into the Garmin ride",
                      ", ".join([str(settings.virtual_merge)]

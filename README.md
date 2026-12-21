@@ -161,8 +161,8 @@ Python – never use `--break-system-packages`; give the bridge its own environm
 python3-venv` first). The autostart uses that environment.
 
 `setup` asks for the Intervals API key (checked on the spot), confirms the time
-zone, signs in to Garmin (MFA supported), offers gear, charts and the training
-advice, shows a trial run that writes nothing and, on your yes, starts the bridge
+zone, signs in to Garmin (MFA supported), offers gear, charts, the training
+advice, the swap and the virtual-ride merge, shows a trial run that writes nothing and, on your yes, starts the bridge
 in the background at every login: Task Scheduler on Windows (no window), a
 LaunchAgent on the Mac, a systemd user service on Linux. Settings, log and data
 live in `~/GarminBridge`. Step by step: [Windows](docs/WINDOWS.md), [Mac](docs/MAC.md).
