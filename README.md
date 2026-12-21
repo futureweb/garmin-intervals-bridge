@@ -433,7 +433,9 @@ garmin-intervals-bridge gear …` (it does not wait for the running bridge).
   Intervals counts a gear only from its purchase date; the plan lists
   activities that carry gear from before it was bought (an older pair?).
 - **Afterwards** the scheduled runs keep the last week in line with the same
-  choices. Gear chosen on the watch comes with the activity; gear picked in
+  choices, and a new activity gets its gear within a minute of arriving, before
+  an auto-assign rule of Intervals (an indoor ride counts as a `Ride`) leaves
+  another bike on it until the next full run. Gear chosen on the watch comes with the activity; gear picked in
   the Garmin Connect app after the run is read once more half a day later.
   Once `--create` was used with `--apply`, a new pair you add in Garmin
   Connect is created in Intervals by the scheduled runs too (`--no-create`

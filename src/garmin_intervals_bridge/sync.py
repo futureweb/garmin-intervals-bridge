@@ -1871,6 +1871,7 @@ def watch_once(settings: Settings, garmin: Any, intervals: Any, store: Store, *,
                                   fields=["id", "external_id", "source", "start_date"], limit=50)
     metrics = {"polled": len(recent), "new": 0, "ignored": 0, "failed": 0,
                "enriched": 0, "planned": 0, "nothing_to_add": 0, "already_enriched": 0, "unmatched": 0}
+    arrived: list[str] = []                # Garmin activities seen for the first time
     for item in recent:
         iid = str(item.get("id") or "")
         if not iid:
@@ -1890,6 +1891,7 @@ def watch_once(settings: Settings, garmin: Any, intervals: Any, store: Store, *,
             continue
         if store.is_deferred(external) or _known_not_fit(store, external):
             continue
+        arrived.append(external)
         if getattr(settings, "swap", False):
             done = _try_swap(settings, external, iid, garmin, intervals, store, metrics, apply=apply)
             if done:
@@ -1916,4 +1918,48 @@ def watch_once(settings: Settings, garmin: Any, intervals: Any, store: Store, *,
     if metrics["new"]:                 # a Garmin ride or a virtual one arrived: either may complete a pair
         vmerge.merge_pass(settings, intervals, store, current - timedelta(days=2), current + timedelta(days=1),
                           apply=apply, metrics=metrics, garmin=garmin)
+    gear_now(settings, arrived, garmin, intervals, store, metrics, apply=apply)
     return metrics
+
+
+def gear_now(settings: Any, gids: list[str], garmin: Any, intervals: Any, store: Store, metrics: dict, *,
+             apply: bool) -> None:
+    """The gear of activities that just arrived, not only in the next full run: an auto-assign rule
+    of Intervals may have put another bike on them meanwhile (an indoor ride counts as a "Ride").
+
+    Only once `gear --apply` has set the choices. Garmin's summary and gear of the activity go into
+    the archive first – two requests the full run then does not make again; gear not chosen in
+    Garmin yet keeps nothing, and the full run asks as before. Never fails the watch.
+    """
+    from .gear import load_config, sync_recent
+    if not apply or not gids or not supports(garmin, "gear") or not load_config(store):
+        return
+    try:
+        known = False
+        for gid in gids:
+            old = _archived_extras(store, gid)
+            if old is not None and "gear" in old and "gear" not in (old.get("errors") or {}):
+                known = True
+                continue
+            meta = store.activity_json_path(gid)
+            summary = json.loads(meta.read_text()) if meta.is_file() else None
+            if not isinstance(summary, dict):
+                summary = garmin.activity(gid)
+                store.save_activity_json(gid, summary)
+            found = garmin.activity_extras({**summary, "activityId": gid}, keys=("gear",))
+            if found.get("deferred") or "gear" in (found.get("errors") or {}) or not found.get("gear"):
+                continue
+            errors = {k: v for k, v in ((old or {}).get("errors") or {}).items() if k != "gear"}
+            store.save_activity_extras(gid, {**(old or {}), "gear": found["gear"], "errors": errors})
+            known = True
+        if not known:
+            return
+        result = sync_recent(settings, store, intervals, apply=True, days=1)
+        if result.get("to_assign"):
+            metrics["gear"] = result
+    except GarminBlocked:
+        raise
+    except Exception as exc:
+        if rate_limited(exc) is not None:              # Intervals asked for a break: the whole run pauses
+            raise
+        log.warning("Watch: gear not checked this time (%s); the full run does it", _error_name(exc))

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **Gear within a minute**: once `gear --apply` has set your choices, the one-minute look for new activities
+  puts Garmin's gear on a new activity right away, not only in the next full run. Until then an auto-assign rule
+  of Intervals could leave another bike on it for a few minutes: an indoor ride arrives as a `Ride`, so a rule
+  "Ride → road bike" put the road bike on the indoor session. Garmin's summary and gear of the activity are read
+  for it, two requests the full run then does not make again; with no gear chosen in Garmin yet, the full run
+  asks as before.
+
 ### Fixed
 
 - **Setup's virtual-ride question**: it counted every ride with a GPS track whose device in Intervals is not

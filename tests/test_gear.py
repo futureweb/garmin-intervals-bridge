@@ -342,3 +342,100 @@ def test_create_is_remembered_until_no_create(tmp_path, monkeypatch, capsys):
     assert run("--create") == (True, True)
     assert run() == (True, True)                       # a later plain --apply does not switch it off
     assert run("--no-create") == (False, False)
+
+
+# ---- right after an activity arrived (the one-minute watch) ----
+
+class GearGarmin:
+    """Garmin for the watch's gear check: the summary and the gear of one activity."""
+
+    def __init__(self, day, gear_items):
+        self.day, self.gear_items, self.calls = day, gear_items, []
+
+    def activity(self, gid):
+        self.calls.append(("activity", gid))
+        return {"activityId": int(gid), "activityTypeDTO": {"typeKey": "indoor_cycling"},
+                "startTimeGMT": f"{self.day} 08:00:00", "summaryDTO": {"startTimeLocal": f"{self.day}T10:00:00.0"}}
+
+    def activity_extras(self, activity, keys=None):
+        self.calls.append(("extras", str(activity["activityId"]), keys))
+        out = {key: None for key in keys}
+        out.update(gear=self.gear_items, errors={})
+        return out
+
+
+def _today():
+    return datetime.now(ZoneInfo("Europe/Vienna")).date().isoformat()
+
+
+def test_the_watch_puts_garmins_bike_on_a_ride_intervals_gave_another_one(tmp_path):
+    from garmin_intervals_bridge.sync import archive_activity, gear_now
+    day = _today()
+    st = Store(tmp_path)
+    st.set_meta(gear.CONFIG_KEY, json.dumps({"policy": "garmin", "map": {}, "signatures": {}}))
+    iv = IntervalsFake([remote("i500", "500", day, gear_id="b-hai")])      # Intervals' own rule: the Haibike
+    g, metrics = GearGarmin(day, [GRAIL]), {}
+    gear_now(SimpleNamespace(timezone=ZoneInfo("Europe/Vienna")), ["500"], g, iv, st, metrics, apply=True)
+    assert iv.assigned == [("i500", "b-grail")] and metrics["gear"]["written"] == 1
+    assert g.calls == [("activity", "500"), ("extras", "500", ("gear",))]
+    # the full run later asks Garmin only for what the archive still lacks
+    g.calls.clear()
+    archive_activity("500", g.activity("500"), SimpleNamespace(
+        activity_extras=g.activity_extras, original_fit=lambda gid: b"fit", source="direct"), st)
+    (_, (_, _, keys)) = g.calls
+    assert "gear" not in keys and "weather" in keys
+    st.close()
+
+
+def test_the_watch_keeps_nothing_when_no_gear_is_chosen_in_garmin_yet(tmp_path):
+    from garmin_intervals_bridge.sync import gear_now
+    day = _today()
+    st = Store(tmp_path)
+    st.set_meta(gear.CONFIG_KEY, json.dumps({"policy": "garmin", "map": {}, "signatures": {}}))
+    iv = IntervalsFake([remote("i500", "500", day, gear_id="b-hai")])
+    gear_now(SimpleNamespace(timezone=ZoneInfo("Europe/Vienna")), ["500"], GearGarmin(day, []), iv, st, {},
+             apply=True)
+    assert iv.assigned == [] and not st.activity_extras_path("500").exists()     # the full run asks again
+    st.close()
+
+
+def test_the_watch_asks_garmin_nothing_for_gear_before_gear_apply_ran(tmp_path):
+    from garmin_intervals_bridge.sync import gear_now
+    st, g = Store(tmp_path), GearGarmin(_today(), [GRAIL])
+    gear_now(SimpleNamespace(timezone=ZoneInfo("Europe/Vienna")), ["500"], g, IntervalsFake([]), st, {}, apply=True)
+    st.set_meta(gear.CONFIG_KEY, json.dumps({"policy": "garmin", "map": {}, "signatures": {}}))
+    gear_now(SimpleNamespace(timezone=ZoneInfo("Europe/Vienna")), ["500"], g, IntervalsFake([]), st, {}, apply=False)
+    assert g.calls == []
+    st.close()
+
+
+def test_a_failed_gear_check_never_fails_the_watch(tmp_path, caplog):
+    from garmin_intervals_bridge.sync import gear_now
+
+    class Down(GearGarmin):
+        def activity(self, gid):
+            raise ConnectionError("down")
+
+    st = Store(tmp_path)
+    st.set_meta(gear.CONFIG_KEY, json.dumps({"policy": "garmin", "map": {}, "signatures": {}}))
+    with caplog.at_level("WARNING"):
+        gear_now(SimpleNamespace(timezone=ZoneInfo("Europe/Vienna")), ["500"], Down(_today(), [GRAIL]),
+                 IntervalsFake([]), st, {}, apply=True)
+    assert "gear not checked this time (ConnectionError)" in caplog.text
+    st.close()
+
+
+def test_the_watch_checks_the_gear_of_the_garmin_activities_it_saw_first(tmp_path, monkeypatch):
+    from datetime import date
+
+    from test_sync_enrich import GarminFake
+    from test_watch_backfill import PollingIntervals, settings
+
+    from garmin_intervals_bridge import sync
+    seen = []
+    monkeypatch.setattr(sync, "gear_now", lambda s, gids, *a, **k: seen.append(list(gids)))
+    st = Store(tmp_path)
+    sync.watch_once(settings(tmp_path), GarminFake(), PollingIntervals(), st, apply=True, today=date(2026, 10, 8))
+    sync.watch_once(settings(tmp_path), GarminFake(), PollingIntervals(), st, apply=True, today=date(2026, 10, 8))
+    assert len(seen[0]) == 1 and seen[0][0].isdecimal() and seen[1] == []     # the upload of a file is not one
+    st.close()
