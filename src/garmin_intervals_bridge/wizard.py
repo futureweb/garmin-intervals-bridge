@@ -384,7 +384,7 @@ def _virtual_rides(intervals: Any) -> int:
     today = date.today()
     try:
         listed = intervals.activities(today - timedelta(days=90), today + timedelta(days=1),
-                                      fields=["id", "type", "device_name", "stream_types"])
+                                      fields=["id", "type", "device_name", "stream_types", "source"])
     except Exception:          # a question less in the setup, never a failed setup
         return 0
     return vmerge.virtual_rides(listed if isinstance(listed, list) else [])

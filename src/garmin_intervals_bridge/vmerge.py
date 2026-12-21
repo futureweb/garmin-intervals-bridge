@@ -1030,11 +1030,22 @@ def deleted_partner(store: Any, intervals_id: str) -> bool:
     return bool(base_id and (merge_state(store, base_id) or {}).get("partner_deleted"))
 
 
+# what Intervals shows as the device of a ride from a training platform
+PLATFORMS = ("zwift", "mywhoosh", "rouvy", "trainerroad", "fulgaz", "kinomap", "bkool", "indievelo", "biketerra",
+             "rgt", "systm")
+
+
+def platform_device(name: Any) -> bool:
+    """Recorded by a training platform: "ZWIFT", "MYWHOOSH 3570", "Rouvy" ..."""
+    return any(word.startswith(PLATFORMS) for word in re.findall(r"[a-z0-9]+", str(name or "").lower()))
+
+
 def virtual_rides(listed: list[dict]) -> int:
-    """Rides with a route from a device that is not Garmin's (Zwift, MyWhoosh ...): whether the
-    feature is worth asking about in the setup."""
-    return sum(1 for x in listed if isinstance(x, dict) and x.get("type") in RIDE_TYPES and x.get("device_name")
-               and not garmin_device(x.get("device_name")) and "latlng" in (x.get("stream_types") or []))
+    """Rides from Zwift, MyWhoosh, Rouvy ... (a virtual ride, or one from a known platform): whether the
+    feature is worth asking about in the setup. An outdoor ride from another brand's bike computer
+    (Wahoo, Hammerhead ...) is not one, nor a Garmin ride whose device name lacks "Garmin"."""
+    return sum(1 for x in listed if virtual_ride(x)
+               and (x.get("type") == "VirtualRide" or platform_device(x.get("device_name"))))
 
 
 def due(item: dict, listed: list[dict], store: Any) -> bool:

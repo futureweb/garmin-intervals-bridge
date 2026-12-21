@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Setup's virtual-ride question**: it counted every ride with a GPS track whose device in Intervals is not
+  called "Garmin ...", so outdoor rides from another bike computer showed up as Zwift or MyWhoosh rides (thanks
+  Howie). It now counts only virtual rides and rides from a known training platform (Zwift, MyWhoosh, Rouvy,
+  TrainerRoad, FulGaz ...), and without any it does not ask. The merge itself is unchanged.
+
 ## 0.14.4 — 2026-12-21
 
 Clearer questions in `setup`.

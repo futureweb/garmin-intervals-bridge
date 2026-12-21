@@ -738,3 +738,32 @@ def test_the_command_deletes_the_virtual_ride_of_an_earlier_merge_only_with_dele
     assert json.loads(capsys.readouterr().out)["delete"] == "planned" and i.deleted == []
     assert cli.main(["merge-virtual", "i100", "--delete", "--apply"]) == 0
     assert json.loads(capsys.readouterr().out)["delete"] == "deleted" and i.deleted == ["i200"]
+
+
+def test_setup_counts_only_rides_from_a_training_platform():
+    route = ["time", "watts", "latlng"]
+    rides = [
+        {"id": "i1", "type": "VirtualRide", "device_name": "ZWIFT", "stream_types": route},
+        {"id": "i2", "type": "Ride", "device_name": "MYWHOOSH 3570", "stream_types": route},       # file not marked virtual
+        {"id": "i3", "type": "VirtualRide", "device_name": "Rouvy", "stream_types": route},
+        {"id": "i4", "type": "Ride", "device_name": "Wahoo ELEMNT BOLT", "stream_types": route},   # outdoors
+        {"id": "i5", "type": "Ride", "device_name": "Hammerhead Karoo", "stream_types": route},
+        {"id": "i6", "type": "Ride", "device_name": "Edge 840", "stream_types": route},            # a Garmin, named so
+        {"id": "i7", "type": "VirtualRide", "device_name": "Garmin Edge 1040", "stream_types": route},
+        {"id": "i8", "type": "VirtualRide", "device_name": "ZWIFT", "stream_types": ["time", "watts"]},  # no route
+        {"id": "i9", "type": "Run", "device_name": "ZWIFT", "stream_types": route},
+    ]
+    assert vmerge.virtual_rides(rides) == 3
+    assert vmerge.platform_device("MYWHOOSH 3570") and vmerge.platform_device("TrainerRoad")
+    assert not vmerge.platform_device("Wahoo ELEMNT ROAM") and not vmerge.platform_device(None)
+
+
+def test_setup_does_not_ask_about_the_merge_for_outdoor_rides_of_another_brand():
+    from garmin_intervals_bridge import wizard
+
+    class Outdoors:
+        def activities(self, *a, **k):
+            return [{"id": f"i{n}", "type": "Ride", "device_name": "Wahoo ELEMNT BOLT",
+                     "stream_types": ["time", "latlng"]} for n in range(22)]
+
+    assert wizard._virtual_rides(Outdoors()) == 0
