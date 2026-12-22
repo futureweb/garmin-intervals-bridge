@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.14.6 — 2026-12-22
+
+Bedtime, wake time and Garmin's optimal sleep window as wellness fields, with two charts; a scheduled sync waits for
+the minute's watch instead of skipping.
+
+### Added
+
+- **Sleep timing** (GitHub #28, thanks amcb02): the night's bedtime, wake time and midpoint as wellness fields
+  `GarminBedtime`, `GarminWakeTime` and `GarminSleepMidpoint`, in hours from midnight as Garmin counts its sleep
+  window (23:30 is −0.5, 01:15 is 1.25), so that a bedtime around midnight stays one line in a chart. On watches with
+  Garmin's sleep alignment also the optimal window it suggests (`GarminOptimalSleepStart`, `…End`, `…Midpoint`) and
+  how far the night's midpoint was from the optimal one (`GarminSleepTimingOffsetMinutes`, + later, − earlier;
+  Garmin calls a night aligned within ±60 minutes). From Garmin Connect and from the Personal API key alike;
+  `backfill --scope wellness --from-archive --from <date> --apply` fills the past from the archive without asking
+  Garmin.
+- **Two charts**: *Sleep timing* (bedtime, midpoint and wake time against the optimal window, on one axis) and
+  *Sleep timing vs. optimal* (the offset per night and its 7-day average). They are not in Intervals' chart library
+  yet: `setup-charts --apply`, or the web page's *Actions → Show the chart plan → Create these charts*, makes them.
+
+### Fixed
+
+- **A scheduled sync no longer skips a part the minute's watch is working on** (GitHub #27, thanks anishgoyal1108):
+  with the systemd timers, a full sync that started in the second the watch held activities and wellness skipped
+  both until its next run – a whole day with a daily sync. It now waits up to two minutes for them; a backfill that
+  holds a part for hours is still skipped after the wait, without a failure. `sync --lock-wait SECONDS` sets the
+  wait (0: skip at once, as before). The background bridge (`run`, autostart, the image, Home Assistant) was never
+  affected: it does both in one process.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out). The new fields are created on first use, like the others.
+
 ## 0.14.5 — 2026-12-22
 
 Gear within a minute of a new activity; setup asks about the virtual-ride merge only when there are virtual rides.
