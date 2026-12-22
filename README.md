@@ -214,7 +214,7 @@ run is exactly what `--apply` would send.
 | `merge-virtual <id or link> [--with ID] [--offset S] [--apply]` | The route of a Zwift/MyWhoosh/Rouvy ride into the Garmin recording of the same session; `--from DATE` for every pair since then, `--delete` also for earlier merges, `--forget` after undoing it. See [docs/VIRTUAL_MERGE.md](docs/VIRTUAL_MERGE.md). |
 | `enrich <id or link> [--apply]` | One activity again, compared with what Intervals holds now – after Intervals' *Reprocess file*, or a new custom field or stream. Works next to a running bridge; `--activity-id <garmin id>` instead names the Garmin side. |
 | `watch [--apply]` | Poll Intervals once (~450 bytes); enrich activities seen for the first time. |
-| `sync [--scope all\|activities\|wellness] [--mode enrich\|upload] [--apply]` | Scheduled run over the last days. |
+| `sync [--scope all\|activities\|wellness] [--mode enrich\|upload] [--lock-wait SECONDS] [--apply]` | Scheduled run over the last days. A part another bridge process is working on (the minute's `watch`) it waits for up to `--lock-wait` seconds (default 120, 0: skip at once), then skips it this time. |
 | `backfill --scope wellness\|activities --from DATE [--to DATE] [--apply]` | Paced, resumable run over the past; with `--swap` the originals go into Garmin's copies, and into your own uploads of the same recordings (in place). |
 | `setup-fields [--apply]` | Create the private custom wellness fields the mapping uses. |
 | `setup-charts [--apply]` | Create (and later complete) private fitness charts for the synced values. |
@@ -782,7 +782,7 @@ the page answers only Home Assistant's ingress).
 | --- | --- |
 | `Garmin login needed` (also as a note in the Intervals calendar) | Run `login` interactively in the same environment the service uses. |
 | `429` during `login` | The mobile login path was refused; the web path usually follows. Do not retry in a loop. |
-| `Another bridge instance is running (wellness)` | A backfill holds that part; the rest keeps running, and the bridge goes on with it once the backfill is done. For a backfill: another one is still working on that part. `(run)`: a background bridge runs already. |
+| `Another bridge instance is running (wellness)` | A backfill holds that part; the rest keeps running, and the bridge goes on with it once the backfill is done. A scheduled `sync` first waits up to two minutes for it (`--lock-wait`), long enough for the minute's `watch`. For a backfill: another one is still working on that part. `(run)`: a background bridge runs already. |
 | Garmin values gone after *Reprocess file* in Intervals | `enrich <the activity's id or link> --apply`, or the web page's *Actions → One activity again*. |
 | Training Effect, its label or load empty although Garmin Connect shows them | The device writes none into its file (an Edge 510, say); the bridge takes them from Garmin's summary, final in the next scheduled activity scan at least twelve hours after the start (enrich mode), or at once with `enrich <id or link> --apply`. See [docs/FIELD_MAPPING.md](docs/FIELD_MAPPING.md). |
 | `Expected exactly one FIT in archive, found 0` | Up to 0.12.7: Garmin's original of that activity is a GPX or TCX upload, not a FIT. 0.12.8 archives it and skips the activity. |

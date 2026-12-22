@@ -176,6 +176,10 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--activity-interval", type=int, default=0, metavar="MINUTES",
                       help="Enrich mode, for scheduled runs: skip the Garmin activity scan while the last one "
                            "is younger than this (the watch enriches new activities in between)")
+    sync.add_argument("--lock-wait", type=int, metavar="SECONDS",
+                      help="How long to wait for a part another bridge process is working on (the minute's "
+                           "watch, say) before skipping it this time (default: %d; 0: skip at once)"
+                           % SYNC_BUSY_WAIT_SECONDS)
     watch = sub.add_parser("watch", help="One cheap poll of Intervals; enrich only what appeared "
                                          "since the last poll, and read last night's wellness once the "
                                          "watch has synced (dry run unless --apply)")
@@ -331,11 +335,14 @@ ACTIVITY_SCAN_MINUTES = 120     # run loop, enrich mode: the poll catches new ac
 TICK_SECONDS = 60               # run loop: how often it asks whether a poll is due
 PART_BUSY_RETRY = 300           # run loop: a full run that left out a part a backfill works on comes back this soon
 BUSY_WAIT_SECONDS = 300         # backfill: how long it waits for its part while a regular run finishes
+SYNC_BUSY_WAIT_SECONDS = 120    # sync: how long it waits for a part the watch (a second or two) or another
+                                # run holds; a backfill holds it for hours, then the part is skipped this time
 
 
 def _take_part(data_dir: Path, part: str, locks: ExitStack, log: logging.Logger, *, wait: float = 0) -> None:
     """Hold `part` for this command; a backfill waits up to `wait` seconds while a regular run (a
-    cycle of the background bridge, a timer's run) finishes with it."""
+    cycle of the background bridge, a timer's run) finishes with it, a scheduled sync while the
+    watch (or another run) does."""
     deadline, said = time.monotonic() + wait, False
     # "run": the web page looks at this lock for an instant (store.instance_running) - a bridge
     # starting in that very moment waits for it instead of reporting another instance
@@ -351,6 +358,17 @@ def _take_part(data_dir: Path, part: str, locks: ExitStack, log: logging.Logger,
                 log.info("The bridge is working on %s right now; waiting for it to finish", part)
                 said = True
             time.sleep(5)
+
+
+def _lock_wait(args: argparse.Namespace) -> float:
+    """Seconds a command waits for a part another bridge process holds: a backfill and the advice
+    commands for a regular run, a scheduled sync for the watch of that minute (a timer's sync
+    started in that very second used to skip the part until its next run)."""
+    if args.cmd in ("backfill", "imready4", "hrvtrend", "kcal-balance"):
+        return BUSY_WAIT_SECONDS
+    if args.cmd == "sync":
+        return SYNC_BUSY_WAIT_SECONDS if args.lock_wait is None else max(0, args.lock_wait)
+    return 0
 
 
 def _free_parts(data_dir: Path, cycle: ExitStack, busy: set[str], log: logging.Logger) -> set[str]:
@@ -921,9 +939,7 @@ def main(argv: list[str] | None = None) -> int:
         held: list[str] = []
         for lock_scope in lock_scopes:
             try:
-                _take_part(settings.data_dir, lock_scope, locks, log,
-                           wait=BUSY_WAIT_SECONDS if args.cmd in ("backfill", "imready4", "hrvtrend", "kcal-balance")
-                           else 0)
+                _take_part(settings.data_dir, lock_scope, locks, log, wait=_lock_wait(args))
                 held.append(lock_scope)
             except InstanceBusy as exc:
                 if args.cmd not in ("watch", "sync"):

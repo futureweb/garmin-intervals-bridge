@@ -106,6 +106,7 @@ def test_watch_skips_the_poll_when_the_lock_is_held(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "wellness_check", lambda *a, **k: checked.append(1) or {})
     monkeypatch.setattr(cli, "watch_once", lambda *a, **k: polled.append(1) or {})
     monkeypatch.setattr(cli, "BUSY_WAIT_SECONDS", 0)                  # a backfill waits for a run; not here
+    monkeypatch.setattr(cli, "SYNC_BUSY_WAIT_SECONDS", 0)             # a sync for the watch; not here either
     with single_instance(tmp_path, ("activities",)):
         assert main(["watch"]) == 0                        # poll skipped, no error exit, no alert
         assert polled == [] and checked == [1]             # the free wellness scope still does its check
@@ -486,9 +487,41 @@ def test_sync_scope_all_does_the_free_scope_while_a_backfill_holds_the_other(tmp
     monkeypatch.setattr(cli, "sync_enrich", lambda *a, **k: ran.append("activities") or {"seen": 0})
     monkeypatch.setattr(cli, "sync_wellness", lambda *a, **k: ran.append("wellness") or {"writes": 0})
     monkeypatch.setattr(cli.GarminSource, "login", lambda self, interactive=True: None)
+    clock = [0.0]                                                       # waiting costs no time here
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
     with single_instance(tmp_path, ("wellness",)):                      # a wellness backfill is running
         assert main(["sync", "--scope", "all"]) == 0
     assert ran == ["activities"]
+    assert clock[0] >= cli.SYNC_BUSY_WAIT_SECONDS                       # it waited for the part, then went on
+    ran.clear()
+    clock[0] = 0.0
+    with single_instance(tmp_path, ("wellness",)):
+        assert main(["sync", "--scope", "all", "--lock-wait", "0"]) == 0
+    assert ran == ["activities"] and clock[0] == 0                      # --lock-wait 0: skipped at once
+
+
+def test_scheduled_sync_waits_for_the_watch_of_that_minute(tmp_path, monkeypatch, caplog):
+    # GitHub #27: a timer's sync that started in the second the minute's watch held the parts
+    # skipped them until its next run - with a daily sync, a whole day
+    from contextlib import ExitStack
+
+    from garmin_intervals_bridge import cli
+    monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("GARMIN_TOKEN_DIR", str(tmp_path / "tokens"))
+    monkeypatch.setenv("INTERVALS_API_KEY", "not-a-real-key")
+    ran = []
+    monkeypatch.setattr(cli, "sync_enrich", lambda *a, **k: ran.append("activities") or {"seen": 0})
+    monkeypatch.setattr(cli, "sync_wellness", lambda *a, **k: ran.append("wellness") or {"writes": 0})
+    monkeypatch.setattr(cli.GarminSource, "login", lambda self, interactive=True: None)
+    watch = ExitStack()
+    watch.enter_context(single_instance(tmp_path, ("activities", "wellness")))
+    waited = []
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: waited.append(seconds) or watch.close())  # watch done
+    with caplog.at_level("INFO"):
+        assert main(["sync", "--scope", "all"]) == 0
+    assert ran == ["activities", "wellness"] and waited[:1] == [5]
+    assert "waiting for it to finish" in caplog.text and "skipped this time" not in caplog.text
 
 
 def test_run_loop_leaves_a_part_a_backfill_works_on_and_goes_on_after(tmp_path, monkeypatch, caplog):
