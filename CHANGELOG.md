@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.14.5 — 2026-12-22
+
+Gear within a minute of a new activity; setup asks about the virtual-ride merge only when there are virtual rides.
 
 ### Changed
 
@@ -14,9 +16,15 @@
 ### Fixed
 
 - **Setup's virtual-ride question**: it counted every ride with a GPS track whose device in Intervals is not
-  called "Garmin ...", so outdoor rides from another bike computer showed up as Zwift or MyWhoosh rides (thanks
-  Howie). It now counts only virtual rides and rides from a known training platform (Zwift, MyWhoosh, Rouvy,
+  called "Garmin ...", so outdoor rides from another bike computer (a Hammerhead Karoo, say) showed up as Zwift
+  or MyWhoosh rides (thanks Howie). It now counts only virtual rides and rides from a known training platform (Zwift, MyWhoosh, Rouvy,
   TrainerRoad, FulGaz ...), and without any it does not ask. The merge itself is unchanged.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once (it restarts the background bridge with
+the new version). Or pull the new image, or update the Home Assistant app once Home Assistant offers it (the app
+follows when the image is out).
 
 ## 0.14.4 — 2026-12-21
 
