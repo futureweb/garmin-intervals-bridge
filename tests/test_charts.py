@@ -64,7 +64,7 @@ def test_setup_charts_dry_run_posts_nothing_and_apply_posts_clean_bodies():
     out = setup_charts(f, apply=True)
     assert [c["name"] for c in out["created"]] == names
     assert "_missing_fields" not in f.posted[0] and len(f.posted[0]["content"]["plots"]) == 2
-    assert len(CHARTS) == 21
+    assert len(CHARTS) == 23
 
 
 def test_own_charts_are_completed_when_fields_appear_and_foreign_ones_untouched():
@@ -201,3 +201,20 @@ def test_a_stress_levels_chart_of_ours_gets_the_grey_parts_when_their_fields_app
     plan = plan_charts(items(*four, "GarminStressActivityMinutes", "GarminStressUnmeasuredMinutes") + [ours])
     update = next(c for c in plan["update"] if c["name"] == "Garmin Bridge: Stress levels")
     assert update["_gained_fields"] == ["GarminStressActivityMinutes", "GarminStressUnmeasuredMinutes"]
+
+
+def test_sleep_timing_charts_share_one_clock_axis_and_average_the_offset():
+    # GitHub #28: the night against Garmin's optimal window, on one axis in hours from midnight
+    codes = ("GarminBedtime", "GarminWakeTime", "GarminSleepMidpoint", "GarminOptimalSleepStart",
+             "GarminOptimalSleepEnd", "GarminOptimalSleepMidpoint", "GarminSleepTimingOffsetMinutes")
+    made = {c["name"]: c for c in plan_charts(items(*codes))["create"]}
+    timing = made["Garmin Bridge: Sleep timing"]["content"]["plots"]
+    assert {p["field"] for p in timing} == set(codes) - {"GarminSleepTimingOffsetMinutes"}
+    assert {p["scale"] for p in timing} == {"clock"} and {p["filter"] for p in timing} == {"dec2"}
+    offset = made["Garmin Bridge: Sleep timing vs. optimal"]["content"]["plots"]
+    assert [(p["field"], p["type"], p["agg"]) for p in offset] == [
+        ("GarminSleepTimingOffsetMinutes", "bars", "none"), ("GarminSleepTimingOffsetMinutes", "line", "moving_avg")]
+    assert offset[1]["aggArgs"] == {"days": 7}
+    only_times = {c["name"] for c in plan_charts(items("GarminBedtime", "GarminWakeTime"))["create"]}
+    assert "Garmin Bridge: Sleep timing" in only_times                 # a watch without sleep alignment
+    assert "Garmin Bridge: Sleep timing vs. optimal" not in only_times

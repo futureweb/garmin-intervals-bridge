@@ -63,6 +63,17 @@ CUSTOM_FIELDS: dict[str, CustomField] = {
     "GarminSleepREMMinutes": CustomField("Garmin REM Sleep", "min"),
     "GarminSleepLightMinutes": CustomField("Garmin Light Sleep", "min"),
     "GarminSleepAwakeMinutes": CustomField("Garmin Awake During Sleep", "min"),
+    # The night's timing in hours from midnight, counted as Garmin does: 23:30 = -0.5, 01:15 = 1.25, so
+    # that a bedtime around midnight stays one line in a chart instead of jumping between 23.9 and 0.1
+    "GarminBedtime": CustomField("Garmin Bedtime (h, -1 = 23:00)", "h"),
+    "GarminWakeTime": CustomField("Garmin Wake Time (h)", "h"),
+    "GarminSleepMidpoint": CustomField("Garmin Sleep Midpoint (h, -1 = 23:00)", "h"),
+    # Garmin's sleep alignment (newer watches): the window its sleep need and your recent nights suggest,
+    # and how far the night's midpoint was from its midpoint (+ later, - earlier)
+    "GarminOptimalSleepStart": CustomField("Garmin Optimal Sleep Start (h, -1 = 23:00)", "h"),
+    "GarminOptimalSleepEnd": CustomField("Garmin Optimal Sleep End (h)", "h"),
+    "GarminOptimalSleepMidpoint": CustomField("Garmin Optimal Sleep Midpoint (h, -1 = 23:00)", "h"),
+    "GarminSleepTimingOffsetMinutes": CustomField("Garmin Sleep Midpoint vs. Optimal (min, + = later)", "min"),
     "GarminSleepStressAvg": CustomField("Garmin Sleep Stress Avg", None, 100),
     "GarminSleepSpO2Avg": CustomField("Garmin Sleep SpO2 Avg", "%", 100),
     "GarminSleepRespirationAvg": CustomField("Garmin Sleep Respiration Avg", "breaths/min"),
@@ -137,6 +148,45 @@ def number(value: Any, *, low: float = 0, high: float = 1000000) -> float | int 
     if not math.isfinite(value) or not low <= value <= high:
         return None
     return value
+
+
+def clock_hours(local_ms: Any, *, evening_negative: bool) -> float | None:
+    """A Garmin `...TimestampLocal` (milliseconds; the local clock time written as if it were UTC) as
+    hours from midnight. With `evening_negative`, noon and later count before midnight (23:30 = -0.5),
+    as Garmin's sleep alignment counts its window."""
+    ms = number(local_ms, low=1, high=1e14)
+    if ms is None:
+        return None
+    t = datetime.fromtimestamp(ms / 1000, timezone.utc)
+    hours = t.hour + t.minute / 60 + t.second / 3600
+    return round(hours - 24 if evening_negative and hours >= 12 else hours, 2)
+
+
+def sleep_timing(sleep: dict) -> dict[str, float]:
+    """Bedtime, wake time and midpoint of the night, and Garmin's optimal sleep window where the watch
+    has sleep alignment (none while it is still learning: status ONBOARDING, no window)."""
+    out: dict[str, float] = {}
+    start, end = (number(sleep.get(k), low=1, high=1e14) for k in ("sleepStartTimestampLocal",
+                                                                     "sleepEndTimestampLocal"))
+    if start is not None and end is not None and 0 < end - start <= 86400000:
+        for code, ms, evening in (("GarminBedtime", start, True), ("GarminWakeTime", end, False),
+                                  ("GarminSleepMidpoint", (start + end) / 2, True)):
+            value = clock_hours(ms, evening_negative=evening)
+            if value is not None:
+                out[code] = value
+    alignment = sleep.get("sleepAlignment")
+    if isinstance(alignment, dict):
+        for code, key in (("GarminOptimalSleepStart", "optimalSleepWindowStartMins"),
+                          ("GarminOptimalSleepEnd", "optimalSleepWindowEndMins"),
+                          ("GarminOptimalSleepMidpoint", "optimalSleepWindowMidpointMins")):
+            minutes = choose(alignment, (key,), low=-720, high=1440)
+            if minutes is not None:
+                out[code] = round(minutes / 60, 2)
+        last = choose(alignment, ("lastSleepMidpointMins",), low=-720, high=1440)
+        best = choose(alignment, ("optimalSleepWindowMidpointMins",), low=-720, high=1440)
+        if last is not None and best is not None and abs(last - best) <= 720:
+            out["GarminSleepTimingOffsetMinutes"] = last - best
+    return out
 
 
 def choose(obj: Any, *paths: tuple[str, ...], low=0, high=1000000) -> float | int | None:
@@ -366,6 +416,7 @@ def map_wellness(snapshot: dict, target: date, today: date, profile: str = "all"
         seconds = choose(sleep, (source_name,), high=86400)
         if seconds is not None:
             put(custom, key, round(seconds / 60, 2), high=1440)
+    custom.update(sleep_timing(sleep))
     put(custom, "GarminSleepStressAvg", choose(sleep, ("avgSleepStress",), high=100), high=100)
     # Intervals has native fields for these two; use them (only when empty, as always)
     # and keep the Garmin-named copies for people who chart them separately.

@@ -53,7 +53,7 @@ This bridge is a small self-hosted service that:
 - fetches the **original FIT** through Garmin's official Personal API or with your Garmin Connect sign-in, byte-identical to the browser export;
 - finds the activity the **official sync already created** in Intervals.icu — the sync stays on, nothing is duplicated, deleted or recomputed;
 - adds exactly **what Garmin stripped**, into the custom fields and streams *you* have configured (Stamina curve, Recovery Time, VO₂max, Performance Condition, Sweat Loss, Training Effect …);
-- fills the **daily wellness values the official sync does not deliver**: night SpO₂, respiration, sleeping heart rate, Body Battery, HRV details, sleep stages, stress (average, maximum, time per level), readiness, floors, scale data — and your **logged nutrition** (kcal, carbs, protein, fat);
+- fills the **daily wellness values the official sync does not deliver**: night SpO₂, respiration, sleeping heart rate, Body Battery, HRV details, sleep stages, bedtime and wake time against Garmin's optimal sleep window, stress (average, maximum, time per level), readiness, floors, scale data — and your **logged nutrition** (kcal, carbs, protein, fat);
 - can **backfill the past** (on the reference account SpO₂ had silently stopped arriving in mid-2025);
 - reacts within minutes of the official import (it asks Intervals every 5 minutes – or, [adaptive](#how-often-it-looks), mostly around the hours you usually finish an activity), with Garmin contacted only when there is something new.
 
@@ -475,9 +475,11 @@ both side by side. It never touches `TrainingAdvice`; see
 
 ## Charts
 
-The bridge's twenty-one fitness charts are published in Intervals' chart
+The bridge's fitness charts are published in Intervals' chart
 library: Fitness page → a tab → *custom charts* → search for **Garmin
 Bridge** and tick what you want: readiness & recovery, sleep stages, sleep
+timing (bedtime, midpoint and wake time against Garmin's optimal sleep window, and
+how far the night's midpoint was from the optimal one, with its 7-day average), sleep
 score & sleeping HR, SpO₂ & respiration, stress & Body Battery, HRV detail,
 nutrition intake vs. burn, macro energy, energy balance per week and month
 with weight, endurance & hill scores, VO₂max & fitness age, race
@@ -489,6 +491,11 @@ activities and the time Garmin could not measure on top in grey, and the day's m
 <p align="center">
 <img src="https://raw.githubusercontent.com/futureweb/garmin-intervals-bridge/main/docs/images/chart-stress-levels.png" alt="Stress levels chart: the minutes in rest, low, medium and high stress stacked per day, activity and unmeasured time in grey on top, the day's maximum as a line" width="900">
 </p>
+
+The two sleep timing charts (0.14.6) are not in the library yet:
+`setup-charts --apply` makes them, or the web page's *Actions → Show the chart plan → Create these charts*. Their times are hours
+from midnight, as Garmin counts its window: 23:30 is −0.5, 01:15 is 1.25, so a
+bedtime around midnight stays one line.
 
 Each is built from the fields the bridge
 writes, with one axis per unit and values that hold until the next

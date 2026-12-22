@@ -159,6 +159,9 @@ definitions with the same code are reused, never changed.
 | `GarminChronicLoad`, `GarminLoadRatio`, `GarminAcuteLoadOptimalLow`, `…High` | Garmin's training status of a finished day, the primary device's entry, of that day (`daily_training_status` → `acuteTrainingLoadDTO`): chronic load, acute:chronic ratio, and the optimal range of the acute load that Garmin draws from the chronic load; a device without Training Readiness gets `GarminAcuteLoad` from there too | both | – |
 | `GarminHRV5MinHigh`, `GarminHRV7DayAvg` | `hrv.hrvSummary` | both | ✓ |
 | `GarminSleepDeepMinutes`, `…REMMinutes`, `…LightMinutes`, `…AwakeMinutes` | sleep stages / 60 | both | ✓ |
+| `GarminBedtime`, `GarminWakeTime`, `GarminSleepMidpoint` | `sleep.dailySleepDTO.sleepStart/EndTimestampLocal`, in hours from midnight (23:30 = −0.5; the wake time 0–24) | both | ✓ |
+| `GarminOptimalSleepStart`, `…End`, `…Midpoint` | `sleep.dailySleepDTO.sleepAlignment.optimalSleepWindow…Mins` / 60 (newer watches; none while `status` is `ONBOARDING`) | both | ✓ |
+| `GarminSleepTimingOffsetMinutes` | `sleepAlignment.lastSleepMidpointMins − optimalSleepWindowMidpointMins`: + later, − earlier; Garmin calls a night aligned within ±60 | both | ✓ |
 | `GarminSleepStressAvg`, `GarminSkinTempDeviationC` | sleep | both | stress ✓, skin temperature – |
 | `GarminStressAvg`, `GarminActiveCalories`, `GarminTotalCalories`, `GarminIntensityModerateMinutes`, `GarminIntensityVigorousMinutes` | `stats` | both | ✓ |
 | `GarminStressMax`, `GarminStressRestMinutes`, `…LowMinutes`, `…MediumMinutes`, `…HighMinutes`, `…ActivityMinutes`, `…UnmeasuredMinutes` | `stats.maxStressLevel`; `stats.rest/low/medium/high/activity/uncategorizedStressDuration` / 60: the day in Garmin Connect's four stress levels, plus the time in activities and the time with too much movement to measure (the six add up to the time the device was worn); finished days with a stress average only | both | ✓ |

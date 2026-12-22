@@ -262,3 +262,51 @@ def test_day_totals_past_the_old_limits():
     assert native["steps"] == 162000
     data["data"]["body_battery"][0].update(charged=5000)                   # still no garbage
     assert "GarminBodyBatteryCharged" not in map_wellness(data, date(2026, 10, 7), date(2026, 10, 8))[1]
+
+
+def _local_ms(*clock):
+    """A Garmin `...TimestampLocal`: the local clock time written as if it were UTC, in milliseconds."""
+    from datetime import datetime, timezone
+    return int(datetime(*clock, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+def test_bedtime_wake_time_and_garmins_optimal_window_in_hours_from_midnight():
+    # GitHub #28: a real night (21.12.2026, Personal API and Garmin Connect alike), Garmin's sleep alignment
+    data = sample()
+    data["data"]["sleep"]["dailySleepDTO"].update(
+        sleepStartTimestampLocal=_local_ms(2026, 12, 21, 1, 56, 20), sleepEndTimestampLocal=_local_ms(2026, 12, 21, 10, 0, 20),
+        sleepAlignment={"status": "ALIGNED", "sleepNeedBaselineMins": 500, "optimalSleepWindowStartMins": 60,
+                        "optimalSleepWindowEndMins": 560, "optimalSleepWindowMidpointMins": 310,
+                        "lastSleepMidpointMins": 358})
+    _, custom = map_wellness(data, date(2026, 12, 21), date(2026, 12, 22))
+    assert (custom["GarminBedtime"], custom["GarminSleepMidpoint"], custom["GarminWakeTime"]) == (1.94, 5.97, 10.01)
+    assert (custom["GarminOptimalSleepStart"], custom["GarminOptimalSleepMidpoint"],
+            custom["GarminOptimalSleepEnd"]) == (1.0, 5.17, 9.33)
+    assert custom["GarminSleepTimingOffsetMinutes"] == 48                 # 48 min later than optimal: still aligned
+    assert all(code in CUSTOM_FIELDS for code in custom)
+
+
+def test_a_bedtime_before_midnight_counts_back_from_it_so_the_line_does_not_jump():
+    data = sample()
+    data["data"]["sleep"]["dailySleepDTO"].update(
+        sleepStartTimestampLocal=_local_ms(2026, 12, 20, 23, 30), sleepEndTimestampLocal=_local_ms(2026, 12, 21, 7, 30),
+        sleepAlignment={"status": "BEHIND", "optimalSleepWindowStartMins": -60, "optimalSleepWindowEndMins": 420,
+                        "optimalSleepWindowMidpointMins": 180, "lastSleepMidpointMins": 210})
+    _, custom = map_wellness(data, date(2026, 12, 21), date(2026, 12, 22))
+    assert (custom["GarminBedtime"], custom["GarminSleepMidpoint"], custom["GarminWakeTime"]) == (-0.5, 3.5, 7.5)
+    assert custom["GarminOptimalSleepStart"] == -1.0 and custom["GarminSleepTimingOffsetMinutes"] == 30
+
+
+def test_no_window_while_the_watch_is_still_learning_and_no_timing_without_a_night():
+    data = sample()
+    data["data"]["sleep"]["dailySleepDTO"].update(
+        sleepStartTimestampLocal=_local_ms(2026, 2, 21, 0, 10), sleepEndTimestampLocal=_local_ms(2026, 2, 21, 8, 0),
+        sleepAlignment={"status": "ONBOARDING", "optimalSleepWindowStartMins": None, "optimalSleepWindowEndMins": None,
+                        "optimalSleepWindowMidpointMins": None, "lastSleepMidpointMins": 455})
+    _, custom = map_wellness(data, date(2026, 2, 21), date(2026, 2, 22))
+    assert custom["GarminBedtime"] == 0.17 and custom["GarminWakeTime"] == 8.0
+    assert not {"GarminOptimalSleepStart", "GarminOptimalSleepEnd", "GarminSleepTimingOffsetMinutes"} & set(custom)
+    for start, end in ((None, _local_ms(2026, 2, 21, 8, 0)), (_local_ms(2026, 2, 21, 8, 0), _local_ms(2026, 2, 21, 8, 0))):
+        data["data"]["sleep"]["dailySleepDTO"].update(sleepStartTimestampLocal=start, sleepEndTimestampLocal=end)
+        _, custom = map_wellness(data, date(2026, 2, 21), date(2026, 2, 22))
+        assert "GarminBedtime" not in custom and "GarminWakeTime" not in custom

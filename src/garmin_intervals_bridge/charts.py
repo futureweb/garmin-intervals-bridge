@@ -57,6 +57,41 @@ CHARTS: list[dict[str, Any]] = [
         ],
     },
     {
+        # the night against Garmin's sleep alignment window, in hours from midnight as the fields hold
+        # them: one axis, so a bedtime around midnight stays one line
+        "name": "Garmin Bridge: Sleep timing",
+        "title": "Bedtime, midpoint and wake time vs. Garmin's optimal sleep window (h from midnight, "
+                 "-1 = 23:00)",
+        "y": "h from midnight",
+        "height": 200,
+        "plots": [
+            ("custom", "GarminOptimalSleepStart", "Opt. bed", "line", "none", None, "#7F7F7F00", "#7F7F7F99",
+             "", "clock", "dec2"),
+            ("custom", "GarminOptimalSleepMidpoint", "Opt. mid", "line", "none", None, "#7F7F7F00", "#7F7F7F66",
+             "", "clock", "dec2"),
+            ("custom", "GarminOptimalSleepEnd", "Opt.wake", "line", "none", None, "#7F7F7F00", "#7F7F7F99",
+             "", "clock", "dec2"),
+            ("custom", "GarminBedtime", "Bed", "line", "none", None, "#1F3A9300", "#1F3A93FF", "", "clock", "dec2"),
+            ("custom", "GarminSleepMidpoint", "Mid", "line", "none", None, "#9B59B600", "#9B59B6FF", "", "clock",
+             "dec2"),
+            ("custom", "GarminWakeTime", "Wake", "line", "none", None, "#E67E2200", "#E67E22FF", "", "clock", "dec2"),
+        ],
+    },
+    {
+        # Garmin calls a night aligned while its midpoint is within an hour of the optimal one
+        "name": "Garmin Bridge: Sleep timing vs. optimal",
+        "title": "Sleep midpoint vs. Garmin's optimal midpoint (minutes, + later; within ±60 Garmin calls it "
+                 "aligned) and its 7-day average",
+        "y": "Minutes",
+        "height": 180,
+        "plots": [
+            ("custom", "GarminSleepTimingOffsetMinutes", "Offset", "bars", "none", None, "#9B59B666", "#9B59B6FF",
+             "", "min", "dec0"),
+            ("custom", "GarminSleepTimingOffsetMinutes", "7d avg", "line", "moving_avg", 7, "#1F3A9300",
+             "#1F3A93FF", "", "min", "dec0"),
+        ],
+    },
+    {
         "name": "Garmin Bridge: Stress & Body Battery",
         "aliases": ("Garmin stress & Body Battery",),
         "title": "Stress average, Body Battery max/min, charged/drained",
