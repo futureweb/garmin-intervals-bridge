@@ -505,10 +505,8 @@ activities and the time Garmin could not measure on top in grey, and the day's m
 <img src="https://raw.githubusercontent.com/futureweb/garmin-intervals-bridge/main/docs/images/chart-stress-levels.png" alt="Stress levels chart: the minutes in rest, low, medium and high stress stacked per day, activity and unmeasured time in grey on top, the day's maximum as a line" width="900">
 </p>
 
-The two sleep timing charts (0.14.6) are not in the library yet:
-`setup-charts --apply` makes them, or the web page's *Actions → Show the chart plan → Create these charts*. Their times are hours
-from midnight, as Garmin counts its window: 23:30 is −0.5, 01:15 is 1.25, so a
-bedtime around midnight stays one line.
+The sleep timing charts give times in hours from midnight, as Garmin counts its
+window: 23:30 is −0.5, 01:15 is 1.25, so a bedtime around midnight stays one line.
 
 Each is built from the fields the bridge
 writes, with one axis per unit and values that hold until the next

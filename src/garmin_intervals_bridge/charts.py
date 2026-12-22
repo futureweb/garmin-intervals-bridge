@@ -395,6 +395,8 @@ BRIDGE_MARK = "Created by garmin-intervals-bridge for the values it syncs: https
 LIBRARY_IDS = {
     "Garmin Bridge: Readiness & recovery": 1268942,
     "Garmin Bridge: Sleep stages": 1268943,
+    "Garmin Bridge: Sleep timing": 1381486,
+    "Garmin Bridge: Sleep timing vs. optimal": 1381487,
     "Garmin Bridge: Stress & Body Battery": 1268944,
     "Garmin Bridge: Stress levels": 1304847,
     "Garmin Bridge: Nutrition intake vs. burn": 1268945,

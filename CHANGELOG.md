@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.14.7 — 2026-12-22
+
+The two sleep timing charts are in Intervals' chart library now.
+
+### Changed
+
+- **Sleep timing charts in the library**: *Garmin Bridge: Sleep timing* and *Garmin Bridge: Sleep timing vs. optimal*
+  are published in Intervals' chart library like the other charts: Fitness page → a tab → *custom charts* → search
+  for **Garmin Bridge**. `setup-charts --apply` and the web page's chart action now make them as copies of the
+  library charts; copies made with 0.14.6 stay as they are.
+
+### Upgrading
+
+`pip install --upgrade garmin-intervals-bridge`, then `autostart` once. Or pull the new image, or update the Home
+Assistant app once Home Assistant offers it. Nothing changes for the sync itself.
+
 ## 0.14.6 — 2026-12-22
 
 Bedtime, wake time and Garmin's optimal sleep window as wellness fields, with two charts; a scheduled sync waits for

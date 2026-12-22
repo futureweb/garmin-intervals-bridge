@@ -176,6 +176,7 @@ def test_a_new_chart_is_a_copy_of_its_library_chart_and_links_the_forum():
     plan = plan_charts(items("GarminTrainingReadiness", "BodyBatteryMax", "GarminHRVLastNight"))
     made = {c["name"]: c for c in plan["create"]}
     assert made and all(c["from_id"] == LIBRARY_IDS[name] for name, c in made.items())   # the library counts users
+    assert {c["name"] for c in CHARTS} == set(LIBRARY_IDS)              # every chart is in the library
     assert all(c["description"] == BRIDGE_MARK for c in made.values())
     assert BRIDGE_MARK.endswith("https://forum.intervals.icu/t/132863")
     assert is_bridge_item({"description": "Created by garmin-intervals-bridge for the values it syncs: "
