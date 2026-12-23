@@ -25,6 +25,7 @@ from typing import Any
 # Every chart is named "Garmin Bridge: <topic>": the chart picker's search finds them all with
 # "Garmin" or "Bridge", and they sit together in its alphabetical list. `aliases` are earlier
 # names of the same chart; a bridge chart found under one is renamed in place, never duplicated.
+# `requires`: the fields the chart is about; without them its other plots alone say nothing new.
 CHARTS: list[dict[str, Any]] = [
     {
         "name": "Garmin Bridge: Readiness & recovery",
@@ -90,6 +91,37 @@ CHARTS: list[dict[str, Any]] = [
             ("custom", "GarminSleepTimingOffsetMinutes", "7d avg", "line", "moving_avg", 7, "#1F3A9300",
              "#1F3A93FF", "", "min", "dec0"),
         ],
+    },
+    {
+        # the stages without the time awake add up to Garmin's sleep duration, in the need's unit: one axis
+        "name": "Garmin Bridge: Sleep vs. need",
+        "title": "Sleep (deep + light + REM) vs. the sleep need Garmin's sleep coach set for the night (minutes)",
+        "y": "Minutes",
+        "height": 180,
+        "plots": [
+            ("custom", "GarminSleepDeepMinutes", "Deep", "bars", "none", None, "#1F3A93CC", "#1F3A93FF", "sleep",
+             "minutes"),
+            ("custom", "GarminSleepLightMinutes", "Light", "bars", "none", None, "#4C8BE2CC", "#4C8BE2FF", "sleep",
+             "minutes"),
+            ("custom", "GarminSleepREMMinutes", "REM", "bars", "none", None, "#9B59B6CC", "#9B59B6FF", "sleep",
+             "minutes"),
+            ("custom", "GarminSleepNeedMinutes", "Need", "line", "none", None, "#D6272800", "#D62728FF", "", "minutes"),
+        ],
+        "requires": ("GarminSleepNeedMinutes",),
+    },
+    {
+        "name": "Garmin Bridge: Bedtime vs. recommended",
+        "title": "Bedtime vs. the window Garmin's sleep coach recommended (h from midnight, -1 = 23:00)",
+        "y": "h from midnight",
+        "height": 180,
+        "plots": [
+            ("custom", "GarminRecommendedBedtimeStart", "Rec.from", "line", "none", None, "#7F7F7F00", "#7F7F7F99",
+             "", "clock", "dec2"),
+            ("custom", "GarminRecommendedBedtimeEnd", "Rec. to", "line", "none", None, "#7F7F7F00", "#7F7F7F99",
+             "", "clock", "dec2"),
+            ("custom", "GarminBedtime", "Bed", "line", "none", None, "#1F3A9300", "#1F3A93FF", "", "clock", "dec2"),
+        ],
+        "requires": ("GarminRecommendedBedtimeStart",),
     },
     {
         "name": "Garmin Bridge: Stress & Body Battery",
@@ -480,8 +512,10 @@ def plan_charts(custom_items: list[dict]) -> dict:
                            "_gained_fields": gained, "_missing_fields": missing,
                            "_renamed_from": present.get("name") if renamed else None})
             continue
-        if not plots:
-            skipped[chart["name"]] = f"none of its fields exist yet: {missing}"
+        needed = [code for code in chart.get("requires", ()) if code not in inputs]
+        if not plots or needed:
+            skipped[chart["name"]] = (f"needs {needed}, which your watch has not delivered" if plots
+                                      else f"none of its fields exist yet: {missing}")
             continue
         content = {"id": secrets.token_hex(4), "name": chart["name"], "title": chart["title"],
                    "plots": plots, "height": chart["height"], "yAxisLabel": chart["y"],

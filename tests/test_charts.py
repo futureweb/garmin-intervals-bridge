@@ -64,7 +64,7 @@ def test_setup_charts_dry_run_posts_nothing_and_apply_posts_clean_bodies():
     out = setup_charts(f, apply=True)
     assert [c["name"] for c in out["created"]] == names
     assert "_missing_fields" not in f.posted[0] and len(f.posted[0]["content"]["plots"]) == 2
-    assert len(CHARTS) == 23
+    assert len(CHARTS) == 25
 
 
 def test_own_charts_are_completed_when_fields_appear_and_foreign_ones_untouched():
@@ -176,7 +176,8 @@ def test_a_new_chart_is_a_copy_of_its_library_chart_and_links_the_forum():
     plan = plan_charts(items("GarminTrainingReadiness", "BodyBatteryMax", "GarminHRVLastNight"))
     made = {c["name"]: c for c in plan["create"]}
     assert made and all(c["from_id"] == LIBRARY_IDS[name] for name, c in made.items())   # the library counts users
-    assert {c["name"] for c in CHARTS} == set(LIBRARY_IDS)              # every chart is in the library
+    not_shared_yet = {"Garmin Bridge: Sleep vs. need", "Garmin Bridge: Bedtime vs. recommended"}
+    assert {c["name"] for c in CHARTS} == set(LIBRARY_IDS) | not_shared_yet
     assert all(c["description"] == BRIDGE_MARK for c in made.values())
     assert BRIDGE_MARK.endswith("https://forum.intervals.icu/t/132863")
     assert is_bridge_item({"description": "Created by garmin-intervals-bridge for the values it syncs: "
@@ -219,3 +220,28 @@ def test_sleep_timing_charts_share_one_clock_axis_and_average_the_offset():
     only_times = {c["name"] for c in plan_charts(items("GarminBedtime", "GarminWakeTime"))["create"]}
     assert "Garmin Bridge: Sleep timing" in only_times                 # a watch without sleep alignment
     assert "Garmin Bridge: Sleep timing vs. optimal" not in only_times
+
+
+def test_sleep_vs_need_puts_the_need_on_the_axis_of_the_stacked_stages():
+    # Garmin's sleep duration is deep + light + REM; the time awake is not part of it
+    stages = ("GarminSleepDeepMinutes", "GarminSleepLightMinutes", "GarminSleepREMMinutes")
+    made = {c["name"]: c for c in plan_charts(items(*stages, "GarminSleepAwakeMinutes", "GarminSleepNeedMinutes"))["create"]}
+    plots = made["Garmin Bridge: Sleep vs. need"]["content"]["plots"]
+    assert [(p["field"], p["type"], p["stack"]) for p in plots] == [
+        *((code, "bars", "sleep") for code in stages), ("GarminSleepNeedMinutes", "line", "")]
+    assert {p["scale"] for p in plots} == {"minutes"}
+
+
+def test_the_sleep_coach_charts_wait_for_a_watch_with_sleep_coach():
+    # their other plots exist on every watch: alone they would repeat Sleep stages and Sleep timing
+    plan = plan_charts(items("GarminSleepDeepMinutes", "GarminSleepLightMinutes", "GarminSleepREMMinutes",
+                             "GarminBedtime"))
+    names = {c["name"] for c in plan["create"]}
+    assert {"Garmin Bridge: Sleep stages", "Garmin Bridge: Sleep timing"} <= names
+    for name, field in (("Garmin Bridge: Sleep vs. need", "GarminSleepNeedMinutes"),
+                        ("Garmin Bridge: Bedtime vs. recommended", "GarminRecommendedBedtimeStart")):
+        assert name not in names and field in plan["skipped"][name]
+    made = {c["name"]: c for c in plan_charts(items("GarminBedtime", "GarminRecommendedBedtimeStart",
+                                                    "GarminRecommendedBedtimeEnd"))["create"]}
+    plots = made["Garmin Bridge: Bedtime vs. recommended"]["content"]["plots"]
+    assert {p["scale"] for p in plots} == {"clock"} and len(plots) == 3

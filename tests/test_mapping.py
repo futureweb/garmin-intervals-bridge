@@ -310,3 +310,35 @@ def test_no_window_while_the_watch_is_still_learning_and_no_timing_without_a_nig
         data["data"]["sleep"]["dailySleepDTO"].update(sleepStartTimestampLocal=start, sleepEndTimestampLocal=end)
         _, custom = map_wellness(data, date(2026, 2, 21), date(2026, 2, 22))
         assert "GarminBedtime" not in custom and "GarminWakeTime" not in custom
+
+
+def test_sleep_need_and_recommended_bedtime_of_the_night():
+    # a real night (23.12.2026): Garmin's sleep coach, minutes of the day; nextSleepNeed is the coming night
+    data = sample()
+    sleep = data["data"]["sleep"]["dailySleepDTO"]
+    sleep.update(sleepTimeSeconds=26220,
+                 sleepNeed={"calendarDate": "2026-12-23", "baseline": 500, "actual": 520, "feedback": "INCREASED",
+                            "recommendedBedtimeStartMins": 50, "recommendedBedtimeEndMins": 90},
+                 nextSleepNeed={"calendarDate": "2026-12-24", "baseline": 500, "actual": 560,
+                                "recommendedBedtimeStartMins": 10, "recommendedBedtimeEndMins": 90})
+    _, custom = map_wellness(data, date(2026, 12, 23), date(2026, 12, 24))
+    assert custom["GarminSleepNeedMinutes"] == 520
+    assert (custom["GarminRecommendedBedtimeStart"], custom["GarminRecommendedBedtimeEnd"]) == (0.83, 1.5)
+    assert all(code in CUSTOM_FIELDS for code in custom)
+    # 23:50 comes as 1430: before midnight, like the bedtime, so that the window's two lines stay together
+    sleep["sleepNeed"].update(recommendedBedtimeStartMins=1430, recommendedBedtimeEndMins=0)
+    _, custom = map_wellness(data, date(2026, 12, 23), date(2026, 12, 24))
+    assert (custom["GarminRecommendedBedtimeStart"], custom["GarminRecommendedBedtimeEnd"]) == (-0.17, 0.0)
+
+
+def test_sleep_need_without_a_bedtime_and_none_without_a_night():
+    codes = {"GarminSleepNeedMinutes", "GarminRecommendedBedtimeStart", "GarminRecommendedBedtimeEnd"}
+    data = sample()
+    sleep = data["data"]["sleep"]["dailySleepDTO"]
+    sleep.update(sleepTimeSeconds=26220, sleepNeed={"baseline": 480, "actual": 480})   # Garmin until August 2025
+    _, custom = map_wellness(data, date(2025, 5, 1), date(2025, 5, 2))
+    assert codes & set(custom) == {"GarminSleepNeedMinutes"}
+    for change in ({"sleepNeed": None}, {"sleepNeed": {"actual": 480, "recommendedBedtimeStartMins": 60},
+                                         "sleepTimeSeconds": None}):                # the watch was not worn
+        sleep.update(change)
+        assert not codes & set(map_wellness(data, date(2025, 5, 1), date(2025, 5, 2))[1])

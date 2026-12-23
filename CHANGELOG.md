@@ -1,8 +1,21 @@
 # Changelog
 
-## 0.14.7 — 2026-12-22
+## 0.14.7 — unreleased
 
-The two sleep timing charts are in Intervals' chart library now.
+Garmin's sleep need and recommended bedtime as wellness fields, with two charts; the two sleep timing charts are in
+Intervals' chart library now.
+
+### Added
+
+- **Sleep need and recommended bedtime**: what Garmin's sleep coach recommended for the night, as wellness fields
+  `GarminSleepNeedMinutes` and `GarminRecommendedBedtimeStart` / `GarminRecommendedBedtimeEnd` (hours from midnight
+  like the bedtime: 23:50 is −0.17). This is separate from the optimal sleep window of 0.14.6, which needs Garmin's
+  sleep alignment. From Garmin Connect and from the Personal API key alike, for watches with sleep coach;
+  `garmin-intervals-bridge backfill --scope wellness --from-archive --from <date> --apply` fills the past from the
+  archive without asking Garmin.
+- **Two charts**: *Sleep vs. need* (deep, light and REM sleep stacked, the need as a line) and *Bedtime vs.
+  recommended* (the bedtime and Garmin's window for it). `garmin-intervals-bridge setup-charts --apply`, or the web
+  page's *Actions → Show the chart plan → Create these charts*, makes them once the fields exist.
 
 ### Changed
 

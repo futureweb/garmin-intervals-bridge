@@ -16,7 +16,7 @@
   MFA. Together with the sign-in the bridge uses both, and nothing is missing –
   [which data comes from where](https://github.com/futureweb/garmin-intervals-bridge#which-data-comes-from-where).
 - **And more** — your Garmin gear (bikes, shoes, skis) on the activities, ImReady4's daily
-  training advice, 23 ready-made charts, a web page, a note or push message when it needs
+  training advice, 25 ready-made charts, a web page, a note or push message when it needs
   you. It runs quietly in the background on your own computer, NAS or server.
 - **Not on Intervals?** [Backup mode](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/BACKUP.md) keeps all your Garmin data
   – original activity files, every day's wellness, the watch's own files – in a folder of yours.
@@ -53,7 +53,7 @@ This bridge is a small self-hosted service that:
 - fetches the **original FIT** through Garmin's official Personal API or with your Garmin Connect sign-in, byte-identical to the browser export;
 - finds the activity the **official sync already created** in Intervals.icu — the sync stays on, nothing is duplicated, deleted or recomputed;
 - adds exactly **what Garmin stripped**, into the custom fields and streams *you* have configured (Stamina curve, Recovery Time, VO₂max, Performance Condition, Sweat Loss, Training Effect …);
-- fills the **daily wellness values the official sync does not deliver**: night SpO₂, respiration, sleeping heart rate, Body Battery, HRV details, sleep stages, bedtime and wake time against Garmin's optimal sleep window, stress (average, maximum, time per level), readiness, floors, scale data — and your **logged nutrition** (kcal, carbs, protein, fat);
+- fills the **daily wellness values the official sync does not deliver**: night SpO₂, respiration, sleeping heart rate, Body Battery, HRV details, sleep stages, sleep need, bedtime and wake time against the bedtime Garmin recommends and its optimal sleep window, stress (average, maximum, time per level), readiness, floors, scale data — and your **logged nutrition** (kcal, carbs, protein, fat);
 - can **backfill the past** (on the reference account SpO₂ had silently stopped arriving in mid-2025);
 - reacts within minutes of the official import (it asks Intervals every 5 minutes – or, [adaptive](#how-often-it-looks), mostly around the hours you usually finish an activity), with Garmin contacted only when there is something new.
 
@@ -493,6 +493,8 @@ library: Fitness page → a tab → *custom charts* → search for **Garmin
 Bridge** and tick what you want: readiness & recovery, sleep stages, sleep
 timing (bedtime, midpoint and wake time against Garmin's optimal sleep window, and
 how far the night's midpoint was from the optimal one, with its 7-day average), sleep
+against the sleep need and bedtime against the recommended one (both from Garmin's sleep
+coach, on watches that have it), sleep
 score & sleeping HR, SpO₂ & respiration, stress & Body Battery, HRV detail,
 nutrition intake vs. burn, macro energy, energy balance per week and month
 with weight, endurance & hill scores, VO₂max & fitness age, race
@@ -507,6 +509,8 @@ activities and the time Garmin could not measure on top in grey, and the day's m
 
 The sleep timing charts give times in hours from midnight, as Garmin counts its
 window: 23:30 is −0.5, 01:15 is 1.25, so a bedtime around midnight stays one line.
+*Sleep vs. need* and *Bedtime vs. recommended* (0.14.7) are not in the library yet:
+`setup-charts --apply` makes them, or the web page's *Actions → Show the chart plan → Create these charts*.
 
 Each is built from the fields the bridge
 writes, with one axis per unit and values that hold until the next

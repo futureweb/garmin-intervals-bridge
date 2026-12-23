@@ -74,6 +74,10 @@ CUSTOM_FIELDS: dict[str, CustomField] = {
     "GarminOptimalSleepEnd": CustomField("Garmin Optimal Sleep End (h)", "h"),
     "GarminOptimalSleepMidpoint": CustomField("Garmin Optimal Sleep Midpoint (h, -1 = 23:00)", "h"),
     "GarminSleepTimingOffsetMinutes": CustomField("Garmin Sleep Midpoint vs. Optimal (min, + = later)", "min"),
+    # Garmin's sleep coach: how much sleep it recommended for the night, and when to go to bed for it
+    "GarminSleepNeedMinutes": CustomField("Garmin Sleep Need", "min"),
+    "GarminRecommendedBedtimeStart": CustomField("Garmin Recommended Bedtime from (h, -1 = 23:00)", "h"),
+    "GarminRecommendedBedtimeEnd": CustomField("Garmin Recommended Bedtime to (h, -1 = 23:00)", "h"),
     "GarminSleepStressAvg": CustomField("Garmin Sleep Stress Avg", None, 100),
     "GarminSleepSpO2Avg": CustomField("Garmin Sleep SpO2 Avg", "%", 100),
     "GarminSleepRespirationAvg": CustomField("Garmin Sleep Respiration Avg", "breaths/min"),
@@ -186,6 +190,28 @@ def sleep_timing(sleep: dict) -> dict[str, float]:
         best = choose(alignment, ("optimalSleepWindowMidpointMins",), low=-720, high=1440)
         if last is not None and best is not None and abs(last - best) <= 720:
             out["GarminSleepTimingOffsetMinutes"] = last - best
+    return out
+
+
+def sleep_need(sleep: dict) -> dict[str, float]:
+    """The sleep Garmin's sleep coach recommended for this night and the bedtime window that goes with it.
+    `sleepNeed` of a day is the night that ends on it (`nextSleepNeed` the coming one, which still
+    changes). Only with a recorded night: Garmin also has a need for nights without the watch.
+
+    The window comes in minutes of the day (23:50 = 1430), unlike the one of the sleep alignment; here
+    it counts from midnight like the bedtime (23:50 = -0.17)."""
+    out: dict[str, float] = {}
+    need = sleep.get("sleepNeed")
+    if not isinstance(need, dict) or choose(sleep, ("sleepTimeSeconds",), low=1, high=86400) is None:
+        return out
+    actual = choose(need, ("actual",), low=1, high=1440)
+    if actual is not None:
+        out["GarminSleepNeedMinutes"] = actual
+    for code, key in (("GarminRecommendedBedtimeStart", "recommendedBedtimeStartMins"),
+                      ("GarminRecommendedBedtimeEnd", "recommendedBedtimeEndMins")):
+        minutes = choose(need, (key,), low=-720, high=1440)
+        if minutes is not None:
+            out[code] = round((minutes - 1440 if minutes >= 720 else minutes) / 60, 2)
     return out
 
 
@@ -417,6 +443,7 @@ def map_wellness(snapshot: dict, target: date, today: date, profile: str = "all"
         if seconds is not None:
             put(custom, key, round(seconds / 60, 2), high=1440)
     custom.update(sleep_timing(sleep))
+    custom.update(sleep_need(sleep))
     put(custom, "GarminSleepStressAvg", choose(sleep, ("avgSleepStress",), high=100), high=100)
     # Intervals has native fields for these two; use them (only when empty, as always)
     # and keep the Garmin-named copies for people who chart them separately.

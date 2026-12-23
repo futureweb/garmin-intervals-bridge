@@ -162,6 +162,8 @@ definitions with the same code are reused, never changed.
 | `GarminBedtime`, `GarminWakeTime`, `GarminSleepMidpoint` | `sleep.dailySleepDTO.sleepStart/EndTimestampLocal`, in hours from midnight (23:30 = −0.5; the wake time 0–24) | both | ✓ |
 | `GarminOptimalSleepStart`, `…End`, `…Midpoint` | `sleep.dailySleepDTO.sleepAlignment.optimalSleepWindow…Mins` / 60 (newer watches; none while `status` is `ONBOARDING`) | both | ✓ |
 | `GarminSleepTimingOffsetMinutes` | `sleepAlignment.lastSleepMidpointMins − optimalSleepWindowMidpointMins`: + later, − earlier; Garmin calls a night aligned within ±60 | both | ✓ |
+| `GarminSleepNeedMinutes` | `sleep.dailySleepDTO.sleepNeed.actual`: what Garmin's sleep coach recommended for the night that ends on this day (only with a recorded night) | both | ✓ |
+| `GarminRecommendedBedtimeStart`, `…End` | `sleepNeed.recommendedBedtimeStart/EndMins` / 60, in hours from midnight like `GarminBedtime` (Garmin's 1430 = 23:50 = −0.17); on the reference account since August 2025 | both | ✓ |
 | `GarminSleepStressAvg`, `GarminSkinTempDeviationC` | sleep | both | stress ✓, skin temperature – |
 | `GarminStressAvg`, `GarminActiveCalories`, `GarminTotalCalories`, `GarminIntensityModerateMinutes`, `GarminIntensityVigorousMinutes` | `stats` | both | ✓ |
 | `GarminStressMax`, `GarminStressRestMinutes`, `…LowMinutes`, `…MediumMinutes`, `…HighMinutes`, `…ActivityMinutes`, `…UnmeasuredMinutes` | `stats.maxStressLevel`; `stats.rest/low/medium/high/activity/uncategorizedStressDuration` / 60: the day in Garmin Connect's four stress levels, plus the time in activities and the time with too much movement to measure (the six add up to the time the device was worn); finished days with a stress average only | both | ✓ |
