@@ -16,7 +16,7 @@
   MFA. Together with the sign-in the bridge uses both, and nothing is missing –
   [which data comes from where](https://github.com/futureweb/garmin-intervals-bridge#which-data-comes-from-where).
 - **And more** — your Garmin gear (bikes, shoes, skis) on the activities, ImReady4's daily
-  training advice, 21 ready-made charts, a web page, a note or push message when it needs
+  training advice, 23 ready-made charts, a web page, a note or push message when it needs
   you. It runs quietly in the background on your own computer, NAS or server.
 - **Not on Intervals?** [Backup mode](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/BACKUP.md) keeps all your Garmin data
   – original activity files, every day's wellness, the watch's own files – in a folder of yours.
@@ -64,7 +64,7 @@ bridge's own derived values, such as the energy balance that follows your intake
 **Sister project:** the [Futureweb Intervals MCP](https://github.com/futureweb/intervals-mcp-server)
 lets ChatGPT, Claude and any other MCP client read and analyse everything the bridge writes:
 every custom activity field and stream, every native and `Garmin…` wellness field, with the
-names and units of your own definitions. Install with `uvx futureweb-intervals-mcp@1.0.0b1`,
+names and units of your own definitions. Install with `uvx futureweb-intervals-mcp@1.0.0b2`,
 from Docker Hub or as a Claude Desktop bundle; [more below](#use-it-with-an-ai-coach-mcp).
 
 **For the mountains:** [intervals-summits](https://github.com/futureweb/intervals-summits) finds the summits, huts and
@@ -82,9 +82,9 @@ and builds your own summit log. It runs next to the bridge with the same setting
 | **Rule** | Only what the partner copy lacks; aligned by timestamp; idempotent | Only empty values; locked days skipped; today's running totals wait until tomorrow, today's resting HR is the night's until then |
 | **Archive** | Original + partner copy of every activity, Garmin's summary, weather, gear, splits | Raw JSON of every endpoint and the watch's original wellness files (Health Snapshots included), every day – today's from the morning on |
 
-Version 0.12.15. Verified end to end on one account (fenix 8, Edge 1040); what changed
-when is in the [CHANGELOG](CHANGELOG.md), where it goes next in the
-[roadmap](docs/ROADMAP.md).
+Verified end to end on one account (fenix 8, Edge 1040). The current version is the one on
+[PyPI](https://pypi.org/project/garmin-intervals-bridge/); what changed when is in the
+[CHANGELOG](CHANGELOG.md), where it goes next in the [roadmap](docs/ROADMAP.md).
 
 ### Which data comes from where
 
@@ -197,6 +197,18 @@ run is exactly what `--apply` would send.
 
 ## Commands
 
+How a command is called depends on the installation; what follows the name is the same everywhere:
+
+| Installed | Call |
+| --- | --- |
+| with `pip` or `pipx`, or in a container's terminal | `garmin-intervals-bridge backfill …` |
+| Windows ([guide](docs/WINDOWS.md)) | `py -m garmin_intervals_bridge backfill …` |
+| Mac ([guide](docs/MAC.md)) | `cd ~/GarminBridge`, then `venv/bin/garmin-intervals-bridge backfill …` |
+| container, from outside | `docker exec <container> garmin-intervals-bridge backfill …` |
+
+The changelog and the forum often name just the command (`backfill …`): put the call for your
+installation in front. In Home Assistant the web page's *Actions* take the place of a terminal.
+
 | Command | What it does |
 | --- | --- |
 | `setup` | Interactive setup: API key, time zone, Garmin sign-in, extras, a trial run, start at login. Again = change settings. |
@@ -224,7 +236,7 @@ run is exactly what `--apply` would send.
 | `kcal-balance [--from D] [--to D] [--apply]` | The energy balance `GarminKcalBalance` from the intake Intervals holds – also one typed in later – minus Garmin's burn, for finished days. The scheduled run keeps the last 7 days in line; this is for older ones (also on the web page, *Actions → The past*). |
 | `run [--apply] [--mode …] [--poll-seconds N] [--sync-minutes N]` | Keep running in one process: a poll every 5 minutes (see [How often it looks](#how-often-it-looks)), a full run every 30 minutes, the daily health check (what autostart, the containers and the Home Assistant app start). See [Running it](#running-it). |
 | `status [--check]` | Pending uploads and failed activities with their retry time. `--check`: exit 1 when the bridge has stopped working – no run for twice the expected time (the container image's healthcheck). |
-| `reset-pending --activity-id <garmin id>` | Upload mode: clear a pending upload after you checked Intervals by hand. |
+| `reset-pending --activity-id <garmin id> --i-checked-intervals` | Upload mode: clear a pending upload after you checked Intervals by hand. |
 | `snapshot-account [--history-from DATE]` | Archive what is not a time series: profile, settings, devices, zones, gear, records, badges, workouts, plans, the calendar. |
 | `health` | Daily digest: probes both services and reports errors that would otherwise stay silent (dead timers, endpoints failing for days, fields Garmin stopped delivering, activities failing repeatedly – and once, not every day, an activity given up because Garmin hands out the same file again and it fails the FIT check). Exit 2 only when a human is needed. |
 
@@ -268,8 +280,9 @@ thing it ever writes there is the corrected values of a merged virtual ride, and
 - `upload`: the original as **a new activity of your own** (your upload, not
   Garmin-sourced data), carrying over what you may have set already (name, description,
   the paired workout, type, RPE, feel, tags, gear, commute/race, ignore settings), then
-  **deletes the copy Garmin's import created in Intervals**. This is the only place the
-  bridge deletes anything, so it is careful: only Garmin's import, only within
+  **deletes the copy Garmin's import created in Intervals**. Apart from the
+  virtual ride of a merge (`BRIDGE_VIRTUAL_MERGE_DELETE`, off by default) this is the only
+  thing the bridge ever deletes, so it is careful: only Garmin's import, only within
   `BRIDGE_SWAP_HOURS` (48) of its import, never with comments or hand-edited intervals
   on it, not when Garmin sent the unfiltered file anyway; upload first, delete last – a
   failure leaves a duplicate to see, never a loss; an unknown upload outcome stays
@@ -443,8 +456,8 @@ garmin-intervals-bridge gear …` (it does not wait for the running bridge).
   container with the same folder carries on.
 - **History:** the bridge knows the gear of the activities in its archive —
   those since it started, plus what `backfill --scope activities --from DATE
-  --archive-only` adds once (a few Garmin requests per activity; stop a
-  running container for it). Activities from Strava cannot be changed through
+  --archive-only` adds once (a few Garmin requests per activity; it runs
+  next to the running bridge). Activities from Strava cannot be changed through
   Intervals' API and are left alone.
 
 ## Training advice (ImReady4)
@@ -520,12 +533,12 @@ the MCP reports them as "not yet available" rather than as missing or zero; each
 also works without the other.
 
 ```bash
-uvx futureweb-intervals-mcp@1.0.0b1                                                  # from PyPI, starts on stdio
-docker run --rm -i -e API_KEY=... -e ATHLETE_ID=i123456 futurewebat/futureweb-intervals-mcp:1.0.0b1
+uvx futureweb-intervals-mcp@1.0.0b2                                                  # from PyPI, starts on stdio
+docker run --rm -i -e API_KEY=... -e ATHLETE_ID=i123456 futurewebat/futureweb-intervals-mcp:1.0.0b2
 ```
 
-Claude Desktop: open `futureweb-intervals-mcp-1.0.0b1.mcpb` from the
-[release page](https://github.com/futureweb/intervals-mcp-server/releases/tag/v1.0.0b1).
+Claude Desktop: open `futureweb-intervals-mcp-1.0.0b2.mcpb` from the
+[release page](https://github.com/futureweb/intervals-mcp-server/releases/tag/v1.0.0b2).
 [GitHub](https://github.com/futureweb/intervals-mcp-server) ·
 [PyPI](https://pypi.org/project/futureweb-intervals-mcp/) ·
 [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.futureweb/intervals-mcp-server) ·
@@ -802,8 +815,9 @@ the page answers only Home Assistant's ingress).
 Read [SECURITY.md](SECURITY.md) and [PRIVACY.md](PRIVACY.md). In short: no passwords stored,
 tokens and the API key readable by the service user only, the data
 directory is personal (routes, health data) and must never be committed or
-shared, dry run by default, no deletions – except Garmin's filtered copy in Intervals when you
-switch swap mode on with the `upload` method. The bridge talks to Garmin Connect, Intervals.icu, once a day pypi.org for
+shared, dry run by default, no deletions – except in Intervals, and only when you
+switch it on: Garmin's filtered copy (swap mode with the `upload` method) and the virtual ride of a
+merge (`BRIDGE_VIRTUAL_MERGE_DELETE`). The bridge talks to Garmin Connect, Intervals.icu, once a day pypi.org for
 the update hint (a container also hub.docker.com), and the mail or ntfy server you set up for alerts – nothing else.
 
 ## Legal note

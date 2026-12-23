@@ -10,9 +10,10 @@ Thanks for helping. Three things keep this project trustworthy:
    - never overwrite a value that may be real data (a non-null wellness value,
      a field the athlete set), and respect locked days;
    - never touch training load;
-   - never delete anything – with one opt-in exception: swap mode, which
-     deletes the filtered copy Garmin's import created in Intervals after the
-     original has been uploaded and the athlete's values carried over;
+   - never delete anything – with two opt-in exceptions, both in Intervals: swap mode
+     with the `upload` method deletes the filtered copy Garmin's import created, after
+     the original has been uploaded and the athlete's values carried over; and
+     `BRIDGE_VIRTUAL_MERGE_DELETE` a virtual ride whose route has been merged;
    - nothing on Garmin Connect is changed – with one opt-in exception: the
      corrected distance, speed and elevation of a merged virtual ride
      (`BRIDGE_VIRTUAL_MERGE_GARMIN`); otherwise the bridge only reads there,

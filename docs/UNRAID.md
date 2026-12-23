@@ -64,9 +64,8 @@ minutes and checks itself once a day; Unraid restarts it with the array.
 
 The container's console takes every command of the README, for example
 `garmin-intervals-bridge gear` (the gear plan) and the backfill commands of
-[SYNOLOGY.md](SYNOLOGY.md#8-the-past-optional-once) (there with a second
-container; on Unraid the same works with the template's settings and other
-Post Arguments). Updating: *Docker → Check for Updates*, then *apply update*.
+[SYNOLOGY.md](SYNOLOGY.md#7-the-past-optional-once), next to the running bridge.
+The web page does the past too: *Actions → The past*. Updating: *Docker → Check for Updates*, then *apply update*.
 
 ## If something goes wrong
 

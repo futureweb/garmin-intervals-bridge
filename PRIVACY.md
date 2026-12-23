@@ -21,10 +21,13 @@ tools at those addresses hear how many new activities there are and for which da
 were written, nothing more. No analytics, no
 telemetry, no third parties.
 
-**What it deletes:** nothing – except, when you switch swap mode on with the `upload`
-method, Garmin's filtered copy of a new activity in Intervals, once your original is in as
-a new activity (never one with comments; nothing on Garmin Connect). Swap's default,
-`replace`, puts the original into the same activity and deletes nothing.
+**What it deletes:** nothing – except in Intervals, and only when you switch it on (never an
+activity with comments, never anything on Garmin Connect):
+
+- swap mode with the `upload` method: Garmin's filtered copy of a new activity, once your
+  original is in as a new activity. Swap's default, `replace`, puts the original into the same
+  activity and deletes nothing;
+- `BRIDGE_VIRTUAL_MERGE_DELETE`: a virtual ride, once its route is in the Garmin activity.
 
 **Removing it:** stop the bridge and delete its folder; revoke its access in
 Intervals.icu (*Settings → Developer Settings*, or the connected app) and, if you like,

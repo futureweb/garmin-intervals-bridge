@@ -10,7 +10,7 @@ install -d -m 700 -o gib -g gib /var/lib/garmin-intervals-bridge
 
 # 2. Virtualenv OUTSIDE any web document root (SELinux: systemd must be able to execute it)
 python3 -m venv /opt/garmin-intervals-bridge/venv
-/opt/garmin-intervals-bridge/venv/bin/pip install /path/to/garmin-intervals-bridge
+/opt/garmin-intervals-bridge/venv/bin/pip install garmin-intervals-bridge
 
 # 3. Secrets, readable by the service user only
 install -d -m 750 -o root -g gib /etc/garmin-intervals-bridge
@@ -23,7 +23,7 @@ sudo -u gib env HOME=/var/lib/garmin-intervals-bridge BRIDGE_DATA_DIR=/var/lib/g
   GARMIN_TOKEN_DIR=/var/lib/garmin-intervals-bridge/tokens \
   /opt/garmin-intervals-bridge/venv/bin/garmin-intervals-bridge login
 
-# 5. Units
+# 5. Units, from a copy of this repository
 cp deploy/systemd/garmin-intervals-bridge*.{service,timer} /etc/systemd/system/
 systemctl daemon-reload
 systemctl enable --now garmin-intervals-bridge.timer          # full run every 30 min (safety net)
@@ -85,7 +85,7 @@ the complete files. `snapshot-account` adds what is not a time
 series (profile, settings, devices, zones, gear, personal records, badges,
 goals, workouts, training plans with their details, the calendar, Garmin's
 FTP and running tolerance of the recent weeks) as `raw/account/<date>.json`;
-`garmin-intervals-bridge-account.timer` runs it monthly. Nothing is ever deleted; later fields or other
+`garmin-intervals-bridge-account.timer` runs it monthly. Nothing in the archive is ever deleted; later fields or other
 targets can be fed from the archive without asking Garmin again. ECG
 recordings are not among the files Garmin offers this way.
 
@@ -126,12 +126,19 @@ Switching an enrich installation over:
 4. `systemctl daemon-reload && systemctl disable --now garmin-intervals-bridge-watch.timer
    && systemctl enable --now garmin-intervals-bridge-upload.timer`.
 
-Activities imported before stay as they are (the bridge never deletes); new ones
+Activities imported before stay as they are; new ones
 arrive as your own uploads within ten minutes of Garmin's sync.
+
+## Updating
+
+```bash
+/opt/garmin-intervals-bridge/venv/bin/pip install --upgrade garmin-intervals-bridge
+systemctl try-restart garmin-intervals-bridge-ui      # only the web page keeps running; the timers start the new version by themselves
+```
 
 ## Failure alerts
 
-All three service units carry `OnFailure=garmin-intervals-bridge-alert@%n.service`.
+The service units that run by timer carry `OnFailure=garmin-intervals-bridge-alert@%n.service`.
 The alert unit runs as root (it reads the journal and calls `sendmail`) and
 needs the script installed next to the units:
 

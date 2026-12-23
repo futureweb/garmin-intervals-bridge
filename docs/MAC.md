@@ -91,6 +91,15 @@ In Terminal, `cd ~/GarminBridge` first:
 | Stop it for good | `venv/bin/garmin-intervals-bridge autostart --remove` |
 | Start it again | `venv/bin/garmin-intervals-bridge autostart` |
 
+**Commands from the README, the changelog or the forum** are written there as
+`garmin-intervals-bridge backfill …`, or just `backfill …`. Here they start with
+`venv/bin/garmin-intervals-bridge`. To use them as written, in any folder, paste this once
+and open a new Terminal window:
+
+```bash
+echo 'alias garmin-intervals-bridge="$HOME/GarminBridge/venv/bin/garmin-intervals-bridge"' >> ~/.zshrc
+```
+
 It polls Intervals every 5 minutes, does a full run every 30 minutes and checks
 itself once a day; if it ever stops on an error, it is started again after
 five minutes. Once a day it also looks whether a newer version exists and
@@ -118,6 +127,14 @@ and start it again afterwards with `autostart`):
 cd ~/GarminBridge
 venv/bin/garmin-intervals-bridge backfill --scope wellness --from 2026-01-01 --apply
 venv/bin/garmin-intervals-bridge backfill --scope activities --from 2026-09-01 --apply
+```
+
+After an update that brings new wellness fields, this fills them for the days the bridge has
+already read, without asking Garmin again (or on the web page: *Actions → The past →
+Wellness from the archive*):
+
+```bash
+venv/bin/garmin-intervals-bridge backfill --scope wellness --from-archive --from 2026-01-01 --apply
 ```
 
 A long backfill takes a while (it is polite to Garmin). Gear of older
@@ -149,8 +166,10 @@ the background bridge, with the command that starts it the way the bridge runs.
   bridge does not stay up. The page shows its exit code and last error; all of
   it is in `~/GarminBridge/autostart-errors.log` (errors only). After an update,
   run `venv/bin/garmin-intervals-bridge autostart` once so the agent writes it.
-- *"command not found"* or *"no such file"*: you are not in the bridge's
-  folder; `cd ~/GarminBridge` first.
+- *"no such file or directory: venv/bin/…"*: you are not in the bridge's folder;
+  `cd ~/GarminBridge` first.
+- *"command not found: backfill"* (or another command): the start is missing, it is
+  `venv/bin/garmin-intervals-bridge backfill …` (see *Day to day*).
 - **Nothing happens:** `autostart --status` and the end of `bridge.log` say
   why.
 - *"Another bridge instance is running"*: another backfill is still working on
@@ -162,9 +181,9 @@ the background bridge, with the command that starts it the way the bridge runs.
 - *"429"* or *"too many requests"* at the Garmin sign-in: Garmin limits
   sign-ins; wait an hour and run `setup` again.
 - Nothing is deleted on either side, so a mistake is at most a missing value – unless you
-  switch swap mode on with the `upload` method: then Garmin's filtered copy of each new
-  activity in Intervals is deleted once your original is in as a new activity (never one with
-  comments; nothing on Garmin Connect). The default `replace` deletes nothing.
+  switch on one of two options, both only for Intervals and never for an activity with comments:
+  swap mode with the `upload` method (Garmin's filtered copy goes once your original is in as a
+  new activity; the default `replace` deletes nothing), and deleting the virtual ride after a merge.
 - Questions and reports: <https://github.com/futureweb/garmin-intervals-bridge/issues>.
 
 ## Set up with an earlier version of this guide?

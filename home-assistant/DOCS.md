@@ -45,11 +45,13 @@ The page's *Log* shows the bridge's log with date and time.
 | Write to Intervals | off = dry run |
 | Swap Garmin's filtered file for the original | puts your original file in place of the filtered copy – "Reprocess file" then keeps everything; nothing on Garmin Connect is touched |
 | How to swap | `replace` (default): into the same activity, nothing deleted · `upload`: a new activity of your own, Garmin's copy deleted |
-| Merge virtual rides into the Garmin ride | Zwift, MyWhoosh, Rouvy … and your Garmin on the same trainer session: the virtual ride's route, distance, speed and elevation go into the Garmin activity, the Garmin file stays as it is; optionally the trainer's power as a stream, the virtual ride deleted afterwards, and distance, speed and elevation corrected on the Garmin Connect activity too (needs the Garmin sign-in) |
+| Merge virtual rides into the Garmin ride | Zwift, MyWhoosh, Rouvy … and your Garmin on the same trainer session: the virtual ride's route, distance, speed and elevation go into the Garmin activity, the Garmin file stays as it is; optionally the trainer's power as Power2, the virtual ride's name, its laps as the intervals, the virtual ride deleted afterwards, and distance, speed and elevation corrected on the Garmin Connect activity too (needs the Garmin sign-in) |
 | ImReady4 / HRV trend advice | the morning training advice into your wellness fields |
 | Poll hours / interval / quiet interval | look for new activities less often, only during the day, or slower at night |
 | Adaptive polling (beta) | learns when your activities usually end and checks often only then – fewer requests for Intervals.icu |
 | Blood pressure | which reading of a day goes into Intervals' systolic and diastolic: `first` (default, usually the morning's), `average` or `off` |
+| Calendar note when Garmin needs a sign-in | one note in your Intervals calendar when Garmin's session has ended (on by default) |
+| Backup interval | backup mode: hours between runs (default 12) |
 | Alert e-mail / Push messages (ntfy) | when Garmin wants a new sign-in or something has been failing for a day |
 | Notify URL | tools that want to know about new activities and wellness data (several comma-separated), e.g. the Intervals Summits app: `http://<its hostname>:8766/sync` (hostname on its *Info* tab) |
 | Time zone | empty = Home Assistant's |

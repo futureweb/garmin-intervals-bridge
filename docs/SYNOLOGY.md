@@ -38,6 +38,7 @@ services:
       BRIDGE_TIMEZONE: "Europe/London"           # yours: which date last night's sleep belongs to
       BRIDGE_UI_PORT: "8765"                     # the bridge's web page
       BRIDGE_UI_PASSWORD: "change-me-please"     # your own password for that page, 8+ characters
+      # GARMIN_PERSONAL_API_KEY: "your-key"       # Garmin's official API, optional (docs/PERSONAL_API.md)
       # BRIDGE_IMREADY4_ENABLED: "true"          # ImReady4's training advice, see docs/IMREADY4.md
       # BRIDGE_SWAP: "true"                      # the original into Garmin's filtered copy (README: Modes)
       # BRIDGE_VIRTUAL_MERGE: "true"             # Zwift/MyWhoosh route into the Garmin ride (docs/VIRTUAL_MERGE.md)
@@ -142,22 +143,23 @@ project just carries on. Details: [README – Gear](../README.md#gear).
 ## 7. The past (optional, once)
 
 The bridge knows the gear and the original files of the activities it has
-archived – those since you started it. To mirror your history once, the
-running bridge has to stop (both would use the same data):
+archived – those since you started it. The past runs next to the running
+bridge; nothing has to be stopped.
 
-1. *Project → garmin-bridge → Action → Stop*.
-2. *Container → Create* a second container from the image
-   `futurewebat/garmin-intervals-bridge` with the **same data folder**
-   (`/docker/garmin-bridge/data` → `/data`) and the **same two variables**,
-   execution command
-   `backfill --scope activities --from 2025-01-01 --archive-only --pause 2`,
-   auto-restart **off**. Start it and let it finish (19 months took about
-   90 minutes on DarKen's NAS); it stops by itself.
-3. Delete that second container, *Project → garmin-bridge → Action → Start*.
-4. In the bridge's terminal: `garmin-intervals-bridge gear --create --include-retired --apply`.
+**On the web page:** *Actions → The past*, choose activities or wellness and
+the dates. It works in the background.
 
-Wellness history works the same way with
-`backfill --scope wellness --from 2025-01-01 --pause 3 --apply`.
+**Or in the container's terminal** (*Container → garmin-intervals-bridge →
+Action → Open terminal*):
+
+```bash
+garmin-intervals-bridge backfill --scope activities --from 2025-01-01 --archive-only --pause 2   # only mirror the originals, for the gear
+garmin-intervals-bridge gear --create --include-retired --apply                                  # then the gear of those activities
+garmin-intervals-bridge backfill --scope wellness --from 2025-01-01 --pause 3 --apply            # wellness history
+```
+
+19 months of activities took about 90 minutes on DarKen's NAS. If it is
+interrupted, start the same line again: it goes on where it stopped.
 
 ## Updating
 
