@@ -27,8 +27,10 @@ from .garmin import ESSENTIAL_ENDPOINTS, EXTRA_KEYS, GarminBlocked, _status_code
 from .intake import fit_intake_values, intake_values, write_intake
 from .intervals import rate_limited, refused
 from .mapping import (
+    CUSTOM_FIELDS,
     PROVISIONAL_CODES,
     PROVISIONAL_NATIVE,
+    RECENT_FIELDS,
     final_read,
     get,
     map_wellness,
@@ -1485,6 +1487,7 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
                 store.set_meta(f"wellness:final:{day}", "migrated")
         store.set_meta("wellness:official_sleep", (current - timedelta(days=1)).isoformat())
         store.set_meta("wellness:since", now.isoformat(timespec="seconds"))
+        _note_fields(store)                           # a new install has no past to fill
 
     morning = store.get_meta(f"wellness:morning:{current}")
     night_key, snapshot_key = f"wellness:night:{current}", f"wellness:snapshot:{current}"
@@ -1523,8 +1526,10 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
                     and store.wellness_state(yesterday)[1] is not None)
     balance_due = balance_ready()
     early_due = _early_files_due(garmin, store, current, morning, now_ts)
+    new_codes = new_field_codes(store)
+    fill_due = bool(apply and new_codes and _due(store, FILL_KEY, now_ts))
     if (morning and not watching and not pending_past and not readiness_due and not unwritten and not files_due
-            and not advice_due and not balance_due and not early_due):
+            and not advice_due and not balance_due and not early_due and not fill_due):
         return metrics
     last = float(store.get_meta("wellness:check") or 0)        # the time of the last check, as the caller has it
     if throttle and not unwritten and not files_due and last and 0 <= now_ts - last < CHECK_MINUTES * 60 - 5:
@@ -1759,6 +1764,13 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
                 raise
             log.warning("Energy balance check failed: %s", _error_name(exc))
 
+    if fill_due:
+        # a day still waiting for its final read, and today before the night is read, get every field then
+        days = [d for o in range(1, FILL_DAYS + 1) if (d := current - timedelta(days=o)) not in pending_past]
+        if morning and morning != "direct-pending":
+            days.append(current)
+        fill_after_update(settings, intervals, store, days, current, new_codes, now, metrics)
+
     if store.get_meta("wellness:pruned") != current.strftime("%Y-%m"):
         store.delete_meta("wellness:*:20*", now_ts - 40 * 86400)     # per-day bookkeeping, once a month
         store.delete_meta("imready4:*20*", now_ts - 40 * 86400)
@@ -1766,6 +1778,85 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
         store.set_meta("wellness:pruned", current.strftime("%Y-%m"))
     metrics["new_fields"] = sorted(set(metrics["new_fields"]))
     return metrics
+
+
+FILL_DAYS = 14                  # finished days that get the fields an update brought, from the archive
+FILL_KEY = "wellness:fill"
+FILL_TRIES = 3
+
+
+def new_field_codes(store: Store) -> set[str]:
+    """The wellness fields this version writes and the one before it did not."""
+    noted = store.get_meta("wellness:fields")
+    return set(CUSTOM_FIELDS) - set(json.loads(noted)) if noted else set(RECENT_FIELDS)
+
+
+def _note_fields(store: Store) -> None:
+    store.set_meta("wellness:fields", json.dumps(sorted(CUSTOM_FIELDS)))
+
+
+def fill_after_update(settings: Settings, intervals: Any, store: Store, days: list[date], current: date,
+                      codes: set[str], now: datetime, metrics: dict) -> None:
+    """Once after an update with new wellness fields: the last days get them from the archive, else their
+    charts start empty (23.12.2026, Howie and David_Bannister in the forum). Never at the cost of the run:
+    a failure is tried again later, and after FILL_TRIES left to a backfill by hand."""
+    try:
+        filled = fill_new_fields(settings, intervals, store, days, current, codes, metrics)
+    except Exception as exc:
+        if rate_limited(exc) is not None:              # Intervals asked for a break: the whole run pauses
+            raise
+        due = _backoff(store, FILL_KEY, VERIFY_BACKOFF_MINUTES, now.timestamp())
+        if int(store.get_meta(f"{FILL_KEY}:tries") or 0) < FILL_TRIES:
+            log.warning("New wellness fields of this version not filled for the last days: %s; trying again from %s",
+                        _error_name(exc), _from(due, now))
+            return
+        log.warning("New wellness fields of this version not filled for the last days: %s; not tried again. "
+                    "backfill --scope wellness --from-archive --from %s --apply does it", _error_name(exc), min(days))
+    else:
+        if filled:
+            metrics["filled"] = len(filled)
+            log.info("New wellness fields of this version filled from the archive for %d days (%s to %s); for the "
+                     "time before: backfill --scope wellness --from-archive --from <date> --apply", len(filled),
+                     filled[0], filled[-1])
+    _note_fields(store)
+    for key in (FILL_KEY, f"{FILL_KEY}:tries"):        # the next update starts from zero
+        store.set_meta(key, "0")
+
+
+def fill_new_fields(settings: Settings, intervals: Any, store: Store, days: list[date], current: date,
+                    codes: set[str], metrics: dict) -> list[date]:
+    """Write the fields in `codes` from the archived days where Intervals has none; returns the days written.
+
+    Only these fields: whatever else is empty in Intervals stays empty. One Intervals request for the whole
+    range, one write per day that lacks something, none at all when the archive has no value for them; no
+    Garmin request. Locked days are left alone."""
+    plan: dict[date, dict] = {}
+    for day in sorted(days):
+        if (raw := store.load_snapshot(day)) is None:
+            continue
+        _, custom = map_wellness(_with_files(store, day, raw), day, current,
+                                 getattr(settings, "wellness_profile", "recommended"),
+                                 getattr(settings, "blood_pressure", "first"))
+        if values := {code: value for code, value in custom.items() if code in codes}:
+            plan[day] = values
+    if not plan:
+        return []
+    needed = set().union(*plan.values())
+    metrics["new_fields"].extend(intervals.provision_fields(apply=True, needed=needed))
+    rows = {str(row.get("id")): row for row in
+            intervals.wellness_range(min(plan), max(plan), cols=[*sorted(needed), "locked"])}
+    written = []
+    for day, values in plan.items():
+        existing = rows.get(day.isoformat()) or {}
+        if not (changes := merge_wellness(existing, {}, values)):       # nothing missing, or the day is locked
+            continue
+        if written:
+            time.sleep(0.25)
+        intervals.write_wellness(day, changes)
+        written.append(day)
+        metrics["writes"] += 1
+        metrics.setdefault("written_days", []).append(day.isoformat())  # BRIDGE_NOTIFY_URL
+    return written
 
 
 BALANCE_DAYS = 7                # finished days whose energy balance the daily check keeps in line

@@ -1,13 +1,16 @@
 """When the scheduled runs ask Garmin for wellness: on evidence, not on a clock."""
+import json
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
+import requests
 
+from garmin_intervals_bridge.mapping import CUSTOM_FIELDS, RECENT_FIELDS
 from garmin_intervals_bridge.store import Store
-from garmin_intervals_bridge.sync import MORNING_ENDPOINTS, sync_enrich, wellness_check
+from garmin_intervals_bridge.sync import MORNING_ENDPOINTS, new_field_codes, sync_enrich, wellness_check
 
 TZ = ZoneInfo("Europe/Vienna")
 TODAY = date(2026, 10, 10)
@@ -817,4 +820,134 @@ def test_a_failed_final_write_keeps_the_balance_check_waiting(tmp_path):
     i.write_wellness = lambda day, changes: (_ for _ in ()).throw(RuntimeError("Intervals is down"))
     run(tmp_path, st, g, i, at(8, 0))
     assert i.ranges == [] and not st.get_meta(f"wellness:balance:{TODAY}")
+    st.close()
+
+
+# ---- an update with new fields: the last days get them from the archive ----
+
+def night(day, **more):
+    """An archived day with a night from 23:30 to 07:00 and Garmin's sleep need."""
+    end = int(datetime(day.year, day.month, day.day, 7, tzinfo=timezone.utc).timestamp() * 1000)
+    return {"date": day.isoformat(), "final": True, "errors": {}, "data": {
+        "sleep": {"dailySleepDTO": {"sleepTimeSeconds": 25200, "sleepStartTimestampLocal": end - 27000000,
+                                    "sleepEndTimestampLocal": end, "sleepNeed": {"actual": 480}}, **more},
+        "stats": {"totalSteps": 9001}}}
+
+
+def updated(tmp_path, days=20):
+    """A bridge from before 0.14.7 with an archive: no note of its fields, everything read and written."""
+    st, g, i = fresh(tmp_path)
+    for n in range(days + 1):
+        day = TODAY - timedelta(days=n)
+        st.save_snapshot(day, night(day))
+        st.mark_wellness(day, written=True)
+        i.records[day] = {"sleepSecs": 25200}
+    st.set_meta(f"wellness:morning:{TODAY}", "ok")                      # updated in the afternoon
+    st.set_meta(f"wellness:balance:{TODAY}", "done")
+    st.set_meta(f"wellness:early_files:{TODAY}:tries", "3")
+    return st, g, i
+
+
+def test_an_update_fills_the_new_fields_of_the_last_days_once_from_the_archive(tmp_path):
+    st, g, i = updated(tmp_path)
+    kept = TODAY - timedelta(days=3)
+    i.records[kept]["GarminBedtime"] = -1.25                            # there already: stays
+    i.records[TODAY - timedelta(days=4)]["locked"] = True
+    m = run(tmp_path, st, g, i, at(16, 0))
+    assert m["filled"] == 14 and len(i.ranges) == 1 and g.reads == []       # today and 14 days, one of them locked
+    assert i.records[TODAY]["GarminBedtime"] == -0.5 and i.records[TODAY]["GarminSleepNeedMinutes"] == 480
+    assert i.records[kept]["GarminBedtime"] == -1.25 and i.records[kept]["GarminWakeTime"] == 7
+    assert "GarminBedtime" not in i.records[TODAY - timedelta(days=4)]
+    assert "GarminBedtime" in i.records[TODAY - timedelta(days=14)]
+    assert "GarminBedtime" not in i.records[TODAY - timedelta(days=15)]
+    # only the new fields: the steps are empty in Intervals and stay so
+    assert all(set(changes) <= RECENT_FIELDS for _, changes in i.writes)
+    writes = len(i.writes)
+    run(tmp_path, st, g, i, at(16, 30))
+    assert len(i.writes) == writes and len(i.ranges) == 1                   # once
+    st.close()
+
+
+def test_only_the_fields_the_version_before_did_not_know_are_filled(tmp_path):
+    st, g, i = updated(tmp_path)
+    st.set_meta("wellness:fields", json.dumps(sorted(set(CUSTOM_FIELDS) - {"GarminSleepNeedMinutes"})))
+    run(tmp_path, st, g, i, at(16, 0))
+    assert i.writes and all(changes == {"GarminSleepNeedMinutes": 480} for _, changes in i.writes)
+    assert set(json.loads(st.get_meta("wellness:fields"))) == set(CUSTOM_FIELDS)
+    st.close()
+
+
+def test_a_new_install_and_a_dry_run_fill_nothing(tmp_path):
+    st, g, i = Store(tmp_path), Garmin(), Intervals()
+    run(tmp_path, st, g, i, at(10, 0))
+    assert not new_field_codes(st) and i.ranges == []
+    st.close()
+    (tmp_path / "other").mkdir()
+    st, g, i = updated(tmp_path / "other")
+    run(tmp_path, st, g, i, at(16, 0), apply=False)
+    assert i.writes == [] and i.ranges == [] and new_field_codes(st) == RECENT_FIELDS     # still to do
+    st.close()
+
+
+def test_a_day_waiting_for_its_final_read_is_left_to_it(tmp_path):
+    st, g, i = updated(tmp_path)
+    st.delete_meta(f"wellness:final:{YESTERDAY}", 2e9)
+    st.set_meta(f"wellness:morning:{TODAY}", "")                        # the watch has not synced today
+    i.records[TODAY] = {}
+    run(tmp_path, st, g, i, at(0, 30))
+    assert g.reads == [] and not {TODAY, YESTERDAY} & {day for day, _ in i.writes} and len(i.writes) == 13
+    st.close()
+
+
+def test_an_archive_without_values_for_the_new_fields_asks_intervals_nothing(tmp_path):
+    st, g, i = updated(tmp_path, days=2)
+    for n in range(3):
+        day = TODAY - timedelta(days=n)
+        st.save_snapshot(day, {"date": day.isoformat(), "final": True, "errors": {}, "data": {}})
+    m = run(tmp_path, st, g, i, at(16, 0))
+    assert i.ranges == [] and i.writes == [] and "filled" not in m and not new_field_codes(st)
+    st.close()
+
+
+def test_a_failed_fill_is_tried_again_and_writes_only_what_is_still_missing(tmp_path, caplog):
+    st, g, i = updated(tmp_path, days=5)
+    write, calls = i.write_wellness, []
+
+    def breaks_at_the_third(day, changes):
+        calls.append(day)
+        if len(calls) == 3:
+            raise RuntimeError("Intervals is down")
+        write(day, changes)
+    i.write_wellness = breaks_at_the_third
+    m = run(tmp_path, st, g, i, at(12, 0))
+    assert m["writes"] == 2 and new_field_codes(st) == RECENT_FIELDS and "trying again from 13:00" in caplog.text
+    run(tmp_path, st, g, i, at(12, 30))
+    assert len(calls) == 3                                              # not before it is due
+    m = run(tmp_path, st, g, i, at(13, 0))
+    assert m["filled"] == 4 and not new_field_codes(st) and len(i.writes) == len({d for d, _ in i.writes}) == 6
+    st.close()
+
+
+def test_a_fill_that_keeps_failing_is_left_to_a_backfill(tmp_path, caplog):
+    st, g, i = updated(tmp_path, days=5)
+    i.write_wellness = lambda day, changes: (_ for _ in ()).throw(RuntimeError("refused"))
+    for hour in (8, 9, 11, 15, 20):
+        run(tmp_path, st, g, i, at(hour))
+    assert len(i.ranges) == 3 and not new_field_codes(st)
+    assert f"--from-archive --from {TODAY - timedelta(days=14)} --apply does it" in caplog.text
+    st.close()
+
+
+def test_a_pause_intervals_asked_for_ends_the_run_and_keeps_the_fill(tmp_path):
+    st, g, i = updated(tmp_path, days=5)
+    response = requests.Response()
+    response.status_code = 429
+    response.headers["Retry-After"] = "600"
+
+    def limited(*args, **kwargs):
+        raise requests.HTTPError(response=response)
+    i.wellness_range = limited
+    with pytest.raises(requests.HTTPError):
+        run(tmp_path, st, g, i, at(12, 0))
+    assert new_field_codes(st) == RECENT_FIELDS and not st.get_meta("wellness:fill")     # due right after the pause
     st.close()

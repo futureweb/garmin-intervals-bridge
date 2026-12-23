@@ -396,9 +396,12 @@ measurements only, `--endpoints all` for every endpoint). It pauses between days
 skips days already fetched, so it can be interrupted and resumed. To add endpoints to
 days backfilled before, name them and force the re-read, e.g.
 `--endpoints endurance_score,hill_score,race_predictions --force-wellness`.
-Fields a new version added (such as the chronic load in 0.12.3) come for days
-read before from the archive, without a Garmin request: `--from-archive`, or
-on the web page *Actions → The past → Wellness from the archive*. The load
+Fields a new version added come for the last 14 days by themselves after the update
+(0.14.7 and later), and for all days read before with `--from-archive`, or on the web
+page *Actions → The past → Wellness from the archive*: both from the archive, without a
+Garmin request. Intervals limits the requests per day, and each day of a backfill costs
+one or two: take many years one or two at a time. When the limit is reached, the backfill
+stops and says for how long; the same command then goes on where values are missing. The load
 fields need Garmin's training status, which a backfill reads only with
 `--endpoints all`; for days backfilled without it,
 `--endpoints daily_training_status --force-wellness` adds it (one request per day).

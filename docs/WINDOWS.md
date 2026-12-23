@@ -108,8 +108,9 @@ py -m garmin_intervals_bridge backfill --scope wellness --from 2026-01-01 --appl
 py -m garmin_intervals_bridge backfill --scope activities --from 2026-09-01 --apply
 ```
 
-After an update that brings new wellness fields, this fills them for the days the bridge has
-already read, without asking Garmin again (or on the web page: *Actions → The past →
+After an update that brings new wellness fields, the bridge fills them for the last 14 days by
+itself (0.14.7 and later). This does it for all days the bridge has already read, without asking
+Garmin again (or on the web page: *Actions → The past →
 Wellness from the archive*):
 
 ```powershell

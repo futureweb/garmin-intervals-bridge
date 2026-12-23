@@ -2,8 +2,8 @@
 
 ## 0.14.7 — unreleased
 
-Garmin's sleep need and recommended bedtime as wellness fields, with two charts; the two sleep timing charts are in
-Intervals' chart library now.
+Garmin's sleep need and recommended bedtime as wellness fields, with two charts; an update fills new fields for the
+last two weeks by itself; the two sleep timing charts are in Intervals' chart library now.
 
 ### Added
 
@@ -16,6 +16,13 @@ Intervals' chart library now.
 - **Two charts**: *Sleep vs. need* (deep, light and REM sleep stacked, the need as a line) and *Bedtime vs.
   recommended* (the bedtime and Garmin's window for it). `garmin-intervals-bridge setup-charts --apply`, or the web
   page's *Actions → Show the chart plan → Create these charts*, makes them once the fields exist.
+- **New fields for the last 14 days after an update**: until now a new field started with the next night, and its
+  chart was empty until then unless you ran a backfill. The bridge now notes which fields it knows and, once after
+  an update that brings new ones, fills them for today and the 14 days before from its archive: only the new fields,
+  only where Intervals has nothing, no locked day, no Garmin request, and one Intervals write per day that lacks
+  something. The update to 0.14.7 brings the bedtime, wake time and optimal window of 0.14.6 along the same
+  way. Days before that still come with `garmin-intervals-bridge backfill --scope wellness --from-archive
+  --from <date> --apply`.
 
 ### Changed
 
@@ -27,7 +34,8 @@ Intervals' chart library now.
 ### Upgrading
 
 `pip install --upgrade garmin-intervals-bridge`, then `autostart` once. Or pull the new image, or update the Home
-Assistant app once Home Assistant offers it. Nothing changes for the sync itself.
+Assistant app once Home Assistant offers it. Within minutes of the restart the log says "New wellness fields of this
+version filled from the archive for … days", if the archive has values for them.
 
 ## 0.14.6 — 2026-12-22
 

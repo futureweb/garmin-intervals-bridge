@@ -106,6 +106,14 @@ CUSTOM_FIELDS: dict[str, CustomField] = {
     "GarminSnapshotStress": CustomField("Garmin Health Snapshot Stress", None, 100),
 }
 
+# The fields of 0.14.6 and 0.14.7. A bridge from 0.14.7 on notes which fields it has written so far
+# ("wellness:fields"); one updated from an older version has no note and lacks at most these.
+RECENT_FIELDS = frozenset({
+    "GarminBedtime", "GarminWakeTime", "GarminSleepMidpoint", "GarminOptimalSleepStart", "GarminOptimalSleepEnd",
+    "GarminOptimalSleepMidpoint", "GarminSleepTimingOffsetMinutes", "GarminSleepNeedMinutes",
+    "GarminRecommendedBedtimeStart", "GarminRecommendedBedtimeEnd",
+})
+
 # Garmin's sleep score rating on Intervals' 1-4 sleepQuality scale, as the official import maps it
 SLEEP_QUALITY = {"EXCELLENT": 1, "GOOD": 2, "FAIR": 3, "POOR": 4}
 
