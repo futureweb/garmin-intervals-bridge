@@ -10,12 +10,14 @@ last two weeks by itself; the two sleep timing charts are in Intervals' chart li
 - **Sleep need and recommended bedtime**: what Garmin's sleep coach recommended for the night, as wellness fields
   `GarminSleepNeedMinutes` and `GarminRecommendedBedtimeStart` / `GarminRecommendedBedtimeEnd` (hours from midnight
   like the bedtime: 23:50 is −0.17). This is separate from the optimal sleep window of 0.14.6, which needs Garmin's
-  sleep alignment. From Garmin Connect and from the Personal API key alike, for watches with sleep coach;
+  sleep alignment. Not every watch delivers all of it: an Epix Pro Gen 2, for one, has the sleep need, but neither a
+  recommended bedtime nor an optimal window. From Garmin Connect and from the Personal API key alike;
   `garmin-intervals-bridge backfill --scope wellness --from-archive --from <date> --apply` fills the past from the
   archive without asking Garmin.
 - **Two charts**: *Sleep vs. need* (deep, light and REM sleep stacked, the need as a line) and *Bedtime vs.
   recommended* (the bedtime and Garmin's window for it). `garmin-intervals-bridge setup-charts --apply`, or the web
-  page's *Actions → Show the chart plan → Create these charts*, makes them once the fields exist.
+  page's *Actions → Show the chart plan → Create these charts*, makes them once the fields exist; without a
+  recommended bedtime only the first.
 - **New fields for the last 14 days after an update**: until now a new field started with the next night, and its
   chart was empty until then unless you ran a backfill. The bridge now notes which fields it knows and, once after
   an update that brings new ones, fills them for today and the 14 days before from its archive: only the new fields,
