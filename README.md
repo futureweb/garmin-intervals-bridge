@@ -399,10 +399,12 @@ days backfilled before, name them and force the re-read, e.g.
 Fields a new version added come for the last 14 days by themselves after the update
 (0.14.7 and later), and for all days read before with `--from-archive`, or on the web
 page *Actions → The past → Wellness from the archive*: both from the archive, without a
-Garmin request. Intervals allows 8000 requests a day (December 2026; it starts again at
-midnight UTC), and a day of the backfill costs one, two when something is written, in a dry
-run one as well: ten years fit into one day, not together with a dry run over all of them.
-At the limit the backfill stops and says for how long, and the background bridge waits too;
+Garmin request. Intervals allows an API key
+[5000 requests a day and 2500 in 15 minutes](https://forum.intervals.icu/t/609/1) (December
+2026; the day starts at midnight UTC). Each day of a backfill costs one, and one more when
+something is written; a dry run costs one per day too. So take about five years per day, and
+try a dry run on a week, not on all of them: only empty fields are filled anyway. At the
+limit the backfill stops and says for how long, and the background bridge waits too;
 the same command later fills what is still missing. The load
 fields need Garmin's training status, which a backfill reads only with
 `--endpoints all`; for days backfilled without it,

@@ -111,6 +111,10 @@ def _activity_id(activity_id: int | str) -> str:
     return text
 
 
+# Intervals' limits for an API key (first post of forum.intervals.icu/t/609, as of 1 Dec 2026): 5000 requests a
+# day (from midnight UTC), 2500 in 15 minutes, 10 a second per address. Every answer says what is left in
+# X-RateLimit-Remaining (15 minutes, day); a 429 brings Retry-After. For many days prefer wellness_range (one
+# request) to wellness (one per day).
 class IntervalsClient:
     def __init__(self, api_key: str, athlete_id: str = "0", session: requests.Session | None = None):
         if not api_key:
