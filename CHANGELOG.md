@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.14.7 — unreleased
+## 0.14.7 — 2026-12-24
 
 Garmin's sleep need and recommended bedtime as wellness fields, with two charts; an update fills new fields for the
-last two weeks by itself; the two sleep timing charts are in Intervals' chart library now.
+last two weeks by itself; all sleep charts are in Intervals' chart library now.
 
 ### Added
 
@@ -15,9 +15,10 @@ last two weeks by itself; the two sleep timing charts are in Intervals' chart li
   `garmin-intervals-bridge backfill --scope wellness --from-archive --from <date> --apply` fills the past from the
   archive without asking Garmin.
 - **Two charts**: *Sleep vs. need* (deep, light and REM sleep stacked, the need as a line) and *Bedtime vs.
-  recommended* (the bedtime and Garmin's window for it). `garmin-intervals-bridge setup-charts --apply`, or the web
-  page's *Actions → Show the chart plan → Create these charts*, makes them once the fields exist; without a
-  recommended bedtime only the first.
+  recommended* (the bedtime and Garmin's window for it). Both are in Intervals' chart library: Fitness page → a tab →
+  *custom charts* → search for **Garmin Bridge**. Or `garmin-intervals-bridge setup-charts --apply`, or the web page's
+  *Actions → Show the chart plan → Create these charts*, makes them once the fields exist; without a recommended
+  bedtime only the first.
 - **New fields for the last 14 days after an update**: until now a new field started with the next night, and its
   chart was empty until then unless you ran a backfill. The bridge now notes which fields it knows and, once after
   an update that brings new ones, fills them for today and the 14 days before from its archive: only the new fields,
@@ -29,9 +30,8 @@ last two weeks by itself; the two sleep timing charts are in Intervals' chart li
 ### Changed
 
 - **Sleep timing charts in the library**: *Garmin Bridge: Sleep timing* and *Garmin Bridge: Sleep timing vs. optimal*
-  are published in Intervals' chart library like the other charts: Fitness page → a tab → *custom charts* → search
-  for **Garmin Bridge**. `setup-charts --apply` and the web page's chart action now make them as copies of the
-  library charts; copies made with 0.14.6 stay as they are.
+  are published in Intervals' chart library like the other charts. `setup-charts --apply` and the web page's chart
+  action now make them as copies of the library charts; copies made with 0.14.6 stay as they are.
 
 ### Upgrading
 

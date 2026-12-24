@@ -429,6 +429,8 @@ LIBRARY_IDS = {
     "Garmin Bridge: Sleep stages": 1268943,
     "Garmin Bridge: Sleep timing": 1381486,
     "Garmin Bridge: Sleep timing vs. optimal": 1381487,
+    "Garmin Bridge: Sleep vs. need": 1383297,
+    "Garmin Bridge: Bedtime vs. recommended": 1383298,
     "Garmin Bridge: Stress & Body Battery": 1268944,
     "Garmin Bridge: Stress levels": 1304847,
     "Garmin Bridge: Nutrition intake vs. burn": 1268945,

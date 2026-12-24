@@ -516,8 +516,6 @@ activities and the time Garmin could not measure on top in grey, and the day's m
 
 The sleep timing charts give times in hours from midnight, as Garmin counts its
 window: 23:30 is −0.5, 01:15 is 1.25, so a bedtime around midnight stays one line.
-*Sleep vs. need* and *Bedtime vs. recommended* (0.14.7) are not in the library yet:
-`setup-charts --apply` makes them, or the web page's *Actions → Show the chart plan → Create these charts*.
 
 Each is built from the fields the bridge
 writes, with one axis per unit and values that hold until the next
