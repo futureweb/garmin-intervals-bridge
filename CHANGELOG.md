@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.14.8 — 2026-12-29
 
 Last night's values when you want them: *Check now* and `--force-wellness` bring the night with the training advice,
 and a sync that has to wait says until when.
