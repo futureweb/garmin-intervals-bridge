@@ -144,15 +144,19 @@ def test_a_forced_sync_after_a_miss_reads_the_scores_of_the_morning_too(world):
     assert "endurance_score" not in reads_of(w)[-1][1]
 
 
-def test_a_forced_sync_leaves_the_advice_to_the_run_that_looks_for_a_snapshot(world):
+def test_a_forced_sync_looks_for_a_health_snapshot_before_the_advice(world, monkeypatch):
     """The official link wrote a Health Snapshot over the night's HRV: no advice from it that then stays."""
+    from garmin_intervals_bridge import sync as module
     w = world
     w.g.sleep = w.g.readiness = True
     w.i.records[TODAY] = {"sleepSecs": 28080, "hrv": 61.0, "restingHR": 63}  # the night's HRV is 38
+    order, advice = [], module.imready4.morning
+    files = w.g.wellness_files
+    monkeypatch.setattr(w.g, "wellness_files", lambda day: order.append("files") or files(day))
+    monkeypatch.setattr(module.imready4, "morning", lambda *a, **k: order.append("advice") or advice(*a, **k))
     m = sync(w, at(9, 0), force=True)
-    assert "advice" not in m and "TrainingAdvice" not in w.i.records[TODAY] and "follows with the next run" in w.log.text
-    m = sync(w, at(9, 30))
-    assert m["snapshot_checks"] == 1 and m["advice"]["action"] == "written"
+    assert order[0] == "files" and order.count("advice") == 1                # and no scheduled run needed for either
+    assert m["snapshot_checks"] == 1 and m["advice"]["action"] == "written" and m["days_checked"] >= 2
     assert sync(w, at(10, 0), force=True).get("advice") is None              # done for today
 
 
@@ -171,6 +175,27 @@ def test_a_forced_read_without_the_direct_login_takes_the_morning_not_back(world
     snapshot = w.g.snapshot
     w.g.snapshot = lambda day, endpoints=None: {**snapshot(day, endpoints), "deferred": ["sleep"]}
     sync(w, at(9, 0), force=True)
+    assert w.st.get_meta(f"wellness:morning:{TODAY}") == "ok"
+
+
+def test_the_direct_login_back_after_a_forced_sync_costs_one_more_morning_read(world):
+    """Hybrid: the full read left more to the direct login than a morning read asks for; it read the night all day."""
+    w = world
+    w.g.sleep = w.g.readiness = True
+    snapshot = w.g.snapshot
+
+    def without_direct(day, endpoints=None):
+        out = snapshot(day, endpoints)
+        out["data"].pop("training_readiness", None)
+        return {**out, "source": "hybrid", "deferred": ["training_readiness", "training_status", "stress"]}
+    w.g.snapshot, w.g.source, w.g.direct_unavailable = without_direct, "hybrid", True
+    sync(w, at(8, 0), force=True)
+    assert w.st.get_meta(f"wellness:morning:{TODAY}") == "direct-pending"
+    w.g.snapshot, w.g.direct_unavailable = snapshot, False
+    asked = len(reads_of(w))
+    for hour in range(9, 24):
+        sync(w, at(hour))
+    assert len([r for r in reads_of(w)[asked:] if r[1] and "sleep" in r[1]]) == 1
     assert w.st.get_meta(f"wellness:morning:{TODAY}") == "ok"
 
 
