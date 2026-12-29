@@ -170,7 +170,9 @@ def build_parser() -> argparse.ArgumentParser:
                            "upload = post originals as new activities (only with the official import off)")
     sync.add_argument("--allow-activity-upload", action="store_true",
                       help="Required in addition to --apply; first disable official Garmin activity import")
-    sync.add_argument("--force-wellness", action="store_true", help="Ignore cached wellness refresh window")
+    sync.add_argument("--force-wellness", action="store_true",
+                      help="Read the wellness days from Garmin now, whatever was read before and when the next read "
+                           "is due; today's night counts as the morning read, with the training advice")
     sync.add_argument("--activity-days", type=int, help="Override activity lookback (1-30 days)")
     sync.add_argument("--wellness-days", type=int, help="Override wellness lookback (1-30 days)")
     sync.add_argument("--activity-interval", type=int, default=0, metavar="MINUTES",
@@ -1304,6 +1306,10 @@ def main(argv: list[str] | None = None) -> int:
                         results["wellness"] = sync_wellness(settings, garmin, intervals, store,
                             apply=args.apply, wellness_days=args.wellness_days,
                             force=args.force_wellness)
+                        if results["wellness"].get("night"):       # a sync by hand that would else say nothing
+                            log.info("Last night's values are not in yet: %s; at once with sync --scope wellness "
+                                     "--force-wellness%s", results["wellness"]["night"],
+                                     " --apply" if args.apply else "")
                     results["garmin_requests"] = garmin.requests
                     store.record_run("sync", results)
                     notify(settings, results)

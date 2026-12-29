@@ -34,7 +34,8 @@ The bridge must already be running or scheduled; the trigger does not start it.
 
 It does exactly what the **Check now** button does: wakes the current run or next scheduled
 watch and keeps the fast pace for the next hour within your configured polling hours. Outside
-those hours it asks for one look. It still respects provider rate-limit pauses. Requests within
+those hours it asks for one look. If last night's values are not in yet, it asks Garmin for them
+too, once per request (about ten Garmin requests). It still respects provider rate-limit pauses. Requests within
 30 seconds return `202 already looking` without extending the schedule. Missing/wrong tokens
 return `401` with `WWW-Authenticate: Bearer`; no configured token returns `404`.
 

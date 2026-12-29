@@ -8,7 +8,8 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from . import hrvtrend, imready4, vmerge
+from . import advice as advice_rules
+from . import hrvtrend, imready4, polling, vmerge
 from .config import Settings
 from .enrich import (
     SUMMARY_PENDING_DAYS,
@@ -1190,7 +1191,8 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
     The scheduled run (no `days`, no `force`) goes through `wellness_check`: the
     night's values as soon as the watch has synced, the finished day once the device
     has synced after it ended. Explicit runs read what they are told: `days` (a
-    backfill) replaces the lookback, `force` reads the whole lookback now;
+    backfill) replaces the lookback, `force` reads the whole lookback now, which counts as the
+    morning read once Garmin has the night, with the advice that follows it;
     `pause_seconds` is slept between days because each day costs up to 30 Garmin
     requests. `from_archive` maps the locally archived snapshots instead of asking
     Garmin: after the mapping gained fields, the past is completed without a single
@@ -1200,7 +1202,8 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
     if days is None and not force and endpoints is None and not from_archive and rewrite is None:
         return wellness_check(settings, garmin, intervals, store, apply=apply, now=now,
                               lookback=wellness_days, throttle=False)
-    current = today or datetime.now(settings.timezone).date()
+    now = now or datetime.now(settings.timezone)
+    current = today or now.date()
     lookback = wellness_days or settings.wellness_days
     metrics = {"days_checked": 0, "days_skipped_recent": 0, "days_from_archive": 0, "days_locked": 0,
                "days_with_changes": 0, "writes": 0, "failed": 0, "new_fields": []}
@@ -1245,6 +1248,9 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
                 log.warning("No Garmin wellness payload for %s; not marking complete", day)
                 continue
             store.mark_wellness(day)                     # the throttle counts the read, not the write
+            if (force and days is None and day == current
+                    and not _note_night(garmin, store, day, raw, now.timestamp())):
+                _no_night(store, day, now)
         try:
             unlocked = _write_wellness_day(day, _with_files(store, day, raw), current, settings, intervals, metrics,
                                            store=store, apply=apply, rewrite=rewrite,
@@ -1257,6 +1263,8 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
             continue
         if apply and unlocked:
             store.mark_wellness(day, written=True)
+        if force and days is None and day == current and _has_sleep(raw):
+            _advise(settings, intervals, store, day, now, metrics, apply=apply, at_once=True)
     if without_status:
         # a backfill reads it only on request: the load fields cannot come from the archive for these
         log.info("%d archived days (%s to %s) have no training status, the source of the load fields: "
@@ -1359,10 +1367,14 @@ def _last_device_sync(raw: dict | None) -> datetime | None:
     return _time(stats.get("lastSyncTimestampGMT"), garmin_gmt=True)
 
 
+def _slot_times(day: date, tz: Any, slots: tuple) -> list[datetime]:
+    midnight = datetime.combine(day, datetime.min.time(), tzinfo=tz)
+    return [midnight + timedelta(hours=h, minutes=m) for h, m in slots]
+
+
 def _slot_due(store: Store, day: date, now: datetime, slots: tuple) -> bool:
     """True once per slot that has passed; a run that comes late uses up all passed slots at once."""
-    passed = [i for i, (h, m) in enumerate(slots)
-              if now >= datetime.combine(day, datetime.min.time(), tzinfo=now.tzinfo) + timedelta(hours=h, minutes=m)]
+    passed = [i for i, at in enumerate(_slot_times(day, now.tzinfo, slots)) if now >= at]
     key = f"wellness:slot:{day}:{len(slots)}"
     used = int(store.get_meta(key) or -1)
     if not passed or passed[-1] <= used:
@@ -1395,6 +1407,78 @@ def _from(due: float, now: datetime) -> str:
     """When a postponed read comes again, for the log: "11:31", or "2026-11-17 00:31" on another day."""
     at = datetime.fromtimestamp(due, now.tzinfo)
     return f"{at:%H:%M}" if at.date() == now.date() else f"{at:%Y-%m-%d %H:%M}"
+
+
+def _official_signal(store: Store, day: date) -> bool:
+    """The official integration delivered a night lately: its sleep is waited for, Garmin asked late."""
+    seen = store.get_meta("wellness:official_sleep")
+    return bool(seen) and (day - date.fromisoformat(seen)).days <= SIGNAL_DAYS
+
+
+def _night_when(store: Store, day: date, now: datetime) -> str | None:
+    """When the scheduled runs ask Garmin for today's night, for the log; None: not today any more."""
+    signal = _official_signal(store, day)
+    slots = LATE_SLOTS if signal else FALLBACK_SLOTS
+    used = int(store.get_meta(f"wellness:slot:{day}:{len(slots)}") or -1)
+    left = _slot_times(day, now.tzinfo, slots)[used + 1:]
+    if not left:
+        return "once Intervals has it" if signal else None
+    postponed = datetime.fromtimestamp(float(store.get_meta(f"wellness:next:{day}") or 0), now.tzinfo)
+    at = f"from {max(left[0], postponed):%H:%M}"
+    return f"once Intervals has it, or {at}" if signal else at
+
+
+def _no_night(store: Store, day: date, now: datetime) -> None:
+    when = _night_when(store, day, now)
+    log.info("Garmin has no sleep for %s yet; %s", day, f"asking again {when}" if when else "not asking again today")
+
+
+def _note_night(garmin: Any, store: Store, day: date, raw: dict, now_ts: float) -> str | None:
+    """Garmin has today's sleep: this was the morning read. Its state; None while there is no sleep."""
+    if not _has_sleep(raw):
+        return None
+    morning = ("direct-pending" if raw.get("deferred") else "ok"
+               if _has_morning_readiness(raw) or not supports(garmin, "training_readiness")
+               else "no-readiness")
+    store.set_meta(f"wellness:morning:{day}", morning)
+    data = raw.get("data") or {}
+    night = {"hrv": ((data.get("hrv") or {}).get("hrvSummary") or {}).get("lastNightAvg"),
+             "restingHR": (data.get("sleep") or {}).get("restingHeartRate")}
+    store.set_meta(f"wellness:night:{day}", json.dumps({k: v for k, v in night.items() if _positive(v)}))
+    store.set_meta(f"wellness:readiness:{day}", str(now_ts + READINESS_RETRY_MINUTES * 60))
+    log.info("Morning values of %s read (%s)", day,
+             "with readiness" if _has_morning_readiness(raw) else "available data only"
+             if morning != "no-readiness" else "readiness not there yet")
+    return morning
+
+
+def _advise(settings: Settings, intervals: Any, store: Store, day: date, now: datetime, metrics: dict, *,
+            apply: bool, at_once: bool = False) -> None:
+    """The advice once the night (and any Health Snapshot correction) is in Intervals: Intervals requests only.
+    `at_once`: someone asked for the values now, so an advice that waited for one is not left waiting."""
+    for key, prefix, feature in (("advice", "imready4", imready4), ("trend_advice", "hrvtrend", hrvtrend)):
+        if at_once:
+            advice_rules.at_once(store, prefix, day)
+        if feature.due(settings, store, day, now.timestamp(), apply=apply):
+            try:
+                metrics[key] = feature.morning(settings, intervals, store, day, now, apply=apply)
+            except Exception as exc:                     # never at the cost of the wellness run
+                if rate_limited(exc) is not None:          # Intervals asked for a break: the whole run pauses
+                    raise
+                log.warning("%s for %s failed: %s", key, day, _error_name(exc))
+
+
+ASKED_KEY = "wellness:asked"    # the last "Check now" (polling.NOW_KEY) a wellness check has answered
+ASKED_SECONDS = 3600            # an older one is over: the bridge was down or paused in between
+
+
+def _asked_now(store: Store, now_ts: float) -> bool:
+    """"Check now" on the web page or over HTTP since the last check: true once per request."""
+    asked = store.get_meta(polling.NOW_KEY)
+    if not asked or asked == store.get_meta(ASKED_KEY):
+        return False
+    store.set_meta(ASKED_KEY, asked)
+    return now_ts - float(asked) < ASKED_SECONDS
 
 
 def _wellness_metrics() -> dict:
@@ -1464,6 +1548,10 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
 
     Every check of Intervals costs one small request and none of Garmin; when nothing
     is pending, not even that.
+
+    "Check now" on the web page asks Garmin for what today still lacks at once: the night,
+    its readiness, the advice – whatever the fixed times and waiting times say, and
+    without moving them. A run that leaves the night for later says when (`night`).
     """
     tz = settings.timezone
     now = now or datetime.now(tz)
@@ -1471,6 +1559,7 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     current = now.date()
     midnight = datetime.combine(current, datetime.min.time(), tzinfo=tz)
     metrics = _wellness_metrics()
+    asked = _asked_now(store, now_ts)
     base = lookback or settings.wellness_days
     note_pause(settings, store, current)
     days = catch_up_days(store, "wellness", base, current)       # after a pause: back to the last run
@@ -1501,8 +1590,8 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     if days > base and not any(d < current - timedelta(days=base - 1) for d in pending_past):
         caught_up(store, "wellness")                  # the days a pause left are read
     readiness_key = f"wellness:readiness:{current}"
-    readiness_due = (supports(garmin, "training_readiness") and morning == "no-readiness"
-                     and int(store.get_meta(f"{readiness_key}:tries") or 0) < READINESS_RETRIES
+    no_readiness = supports(garmin, "training_readiness") and morning == "no-readiness"
+    readiness_due = (no_readiness and int(store.get_meta(f"{readiness_key}:tries") or 0) < READINESS_RETRIES
                      and _due(store, readiness_key, now_ts))
     files_due = [d for d in past if supports(garmin, "wellness_files")
                  and (not store.get_meta(f"deferred:wellness:{d}") or d in resumed)
@@ -1514,6 +1603,9 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     # the advice waits for the night Garmin reads – unless Garmin has none: no Garmin watch at night,
     # HRV and resting HR come into Intervals from elsewhere, and the advice takes them from there
     night_read = bool(morning) or not _garmin_nights(store, current)
+    if asked:
+        for prefix in ("imready4", "hrvtrend"):
+            advice_rules.at_once(store, prefix, current)
     advice_due = night_read and (imready4.due(settings, store, current, now_ts, apply=apply)
                                  or hrvtrend.due(settings, store, current, now_ts, apply=apply))
     # once a day, when yesterday's final values are in Intervals: the energy balance of the last days
@@ -1529,10 +1621,12 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     new_codes = new_field_codes(store)
     fill_due = bool(apply and new_codes and _due(store, FILL_KEY, now_ts))
     if (morning and not watching and not pending_past and not readiness_due and not unwritten and not files_due
-            and not advice_due and not balance_due and not early_due and not fill_due):
+            and not advice_due and not balance_due and not early_due and not fill_due
+            and not (asked and no_readiness)):
         return metrics
     last = float(store.get_meta("wellness:check") or 0)        # the time of the last check, as the caller has it
-    if throttle and not unwritten and not files_due and last and 0 <= now_ts - last < CHECK_MINUTES * 60 - 5:
+    if (throttle and not asked and not unwritten and not files_due and last
+            and 0 <= now_ts - last < CHECK_MINUTES * 60 - 5):
         return metrics
     store.set_meta("wellness:check", f"{now_ts:.0f}")
 
@@ -1587,47 +1681,41 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
     metrics["intervals_checks"] += 1
     official_sleep = _positive(record.get("sleepSecs"))
     touched = official_sleep or any(_positive(record.get(k)) for k in ("steps", "restingHR", "hrv", "weight"))
-    if official_sleep and not morning:
+    if official_sleep and not morning and not _has_sleep(store.load_snapshot(current)):
+        # with the night in the archive it may be the bridge's own (a backfill of today): no proof of the
+        # official integration, and the next mornings would wait for it until noon
         store.set_meta("wellness:official_sleep", current.isoformat())
-    seen = store.get_meta("wellness:official_sleep")
-    signal = bool(seen) and (current - date.fromisoformat(seen)).days <= SIGNAL_DAYS
+    signal = _official_signal(store, current)
     synced = official_sleep          # the official integration had the night: the device synced after midnight
 
     morning_key = f"wellness:next:{current}"
-    if not morning and _due(store, morning_key, now_ts) and (
-            official_sleep or _slot_due(store, current, now, LATE_SLOTS if signal else FALLBACK_SLOTS)):
+    scheduled = not morning and _due(store, morning_key, now_ts) and (
+        official_sleep or _slot_due(store, current, now, LATE_SLOTS if signal else FALLBACK_SLOTS))
+    if scheduled or (asked and not morning):
         # Personal sleep has no resting HR of the night: the daily summary brings today's so far
         raw = read(current, MORNING_ENDPOINTS + (("stats",) if getattr(garmin, "source", "direct") != "direct"
                                                  else ()))
-        if _has_sleep(raw):
-            morning = ("direct-pending" if raw.get("deferred") else "ok"
-                       if _has_morning_readiness(raw) or not supports(garmin, "training_readiness")
-                       else "no-readiness")
-            store.set_meta(f"wellness:morning:{current}", morning)
-            data = raw.get("data") or {}
-            night = {"hrv": ((data.get("hrv") or {}).get("hrvSummary") or {}).get("lastNightAvg"),
-                     "restingHR": (data.get("sleep") or {}).get("restingHeartRate")}
-            store.set_meta(night_key, json.dumps({k: v for k, v in night.items() if _positive(v)}))
-            store.set_meta(readiness_key, str(now_ts + READINESS_RETRY_MINUTES * 60))
+        if morning := _note_night(garmin, store, current, raw, now_ts):
             metrics["morning"] = 1
             synced = True
-            log.info("Morning values of %s read (%s)", current,
-                     "with readiness" if _has_morning_readiness(raw) else "available data only"
-                     if morning != "no-readiness" else "readiness not there yet")
             write(current, raw)
         elif raw.get("deferred"):
             morning = "direct-pending"
             store.set_meta(f"wellness:morning:{current}", morning)
             write(current, raw)                       # HRV still arrives while direct sleep waits
         else:
-            _backoff(store, morning_key, MORNING_BACKOFF_MINUTES, now_ts)
-            log.info("Garmin has no sleep for %s yet; asking again later", current)
-    elif readiness_due:
+            if scheduled:                         # a "Check now" does not postpone the scheduled reads
+                _backoff(store, morning_key, MORNING_BACKOFF_MINUTES, now_ts)
+            _no_night(store, current, now)
+    elif not morning and (not signal or store.get_meta(morning_key)):      # else it comes by way of Intervals
+        when = _night_when(store, current, now)
+        metrics["night"] = f"asking Garmin {when}" if when else "not asking Garmin again today"
+    elif readiness_due or (asked and no_readiness):
         raw = read(current, ("training_readiness",))
         if _has_morning_readiness(raw):
             store.set_meta(f"wellness:morning:{current}", "ok")
             write(current, raw)
-        else:
+        elif readiness_due:
             _backoff(store, readiness_key, (READINESS_RETRY_MINUTES,), now_ts)
 
     if morning and morning != "direct-pending":
@@ -1742,15 +1830,8 @@ def wellness_check(settings: Settings, garmin: Any, intervals: Any, store: Store
         if mirror(day) and (raw := store.load_snapshot(day)) is not None:
             write(day, raw)
 
-    # the advice once the night (and any Health Snapshot correction) is in Intervals: Intervals requests only
-    for key, feature in (("advice", imready4), ("trend_advice", hrvtrend)):
-        if (morning or night_read) and feature.due(settings, store, current, now_ts, apply=apply):
-            try:
-                metrics[key] = feature.morning(settings, intervals, store, current, now, apply=apply)
-            except Exception as exc:                     # never at the cost of the wellness run
-                if rate_limited(exc) is not None:          # Intervals asked for a break: the whole run pauses
-                    raise
-                log.warning("%s for %s failed: %s", key, current, _error_name(exc))
+    if morning or night_read:
+        _advise(settings, intervals, store, current, now, metrics, apply=apply)
 
     if balance_ready():
         try:

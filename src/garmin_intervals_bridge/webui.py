@@ -665,13 +665,15 @@ class UI:
         raise Reply(202, f"looking for new activities {when}\n", headers)
 
     def poll_now(self, session: Session, query: dict, form: dict) -> str:
-        """Look for new activities now, and at the fast pace for the next hour."""
+        """Look for new activities now, and at the fast pace for the next hour; last night's values, if they
+        are not in yet, are asked for at once too (sync.wellness_check)."""
         keeps = self._request_poll(self.settings())
         when = "now" if self.in_run else "within a minute"
         then = (" and keeps looking at its fastest pace for the next hour" if keeps else
                 " (once: outside BRIDGE_POLL_HOURS it does not keep looking)")
         return self.status(session, query, {}, f'<section><p class="ok">The bridge looks for new activities {when}'
-                                                f'{then}. What it found shows in the <a href="/log">log</a>.</p>'
+                                                f'{then}. Last night\'s values, if they are not in yet, are asked for '
+                                                'too. What it found shows in the <a href="/log">log</a>.</p>'
                                                 '</section>')
 
     # -- Garmin --

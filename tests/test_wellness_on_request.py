@@ -1,0 +1,249 @@
+"""The night asked for by hand: `sync --force-wellness`, "Check now", and when a run says it asks again.
+
+Michael.0000 in the forum (29.12.2026): the official link off, `sync` by hand after the watch had synced too late
+for the morning's run – nothing happened and nothing was logged; --force-wellness left the advice fields empty.
+"""
+import logging
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from test_imready4 import FIELD_ITEM, history
+from test_wellness_schedule import TODAY, TZ, YESTERDAY, Garmin, at, fresh, run
+from test_wellness_schedule import Intervals as WellnessIntervals
+
+from garmin_intervals_bridge import polling
+from garmin_intervals_bridge.store import Store
+from garmin_intervals_bridge.sync import MORNING_ENDPOINTS, sync_wellness
+
+TOMORROW = TODAY + timedelta(days=1)
+
+
+class Intervals(WellnessIntervals):
+    def custom_items(self):
+        return [FIELD_ITEM]
+
+    def wellness_range(self, oldest, newest, cols=None):
+        return [{**r, "id": d.isoformat()} for d, r in sorted(self.records.items()) if oldest <= d <= newest]
+
+
+@pytest.fixture
+def world(tmp_path, caplog):
+    """The official link is off, Garmin delivers the nights, ImReady4's advice is switched on."""
+    caplog.set_level(logging.INFO)
+    st, g, _ = fresh(tmp_path)
+    i = Intervals()
+    st.set_meta("wellness:official_sleep", "2026-10-01")
+    st.set_meta(f"wellness:morning:{YESTERDAY}", "ok")
+    for r in history(day=TODAY)[1:]:
+        i.records[TODAY.fromisoformat(r["id"])] = {k: v for k, v in r.items() if k != "id"}
+    i.records.pop(TODAY, None)
+    s = SimpleNamespace(data_dir=tmp_path, timezone=TZ, wellness_days=2, wellness_profile="all", activity_days=3,
+                        wellness_refresh_hours=4, imready4=True)
+    yield SimpleNamespace(s=s, st=st, g=g, i=i, log=caplog)
+    st.close()
+
+
+def sync(w, now, *, force=False, apply=True, days=None):
+    return sync_wellness(w.s, w.g, w.i, w.st, apply=apply, force=force, now=now, days=days)
+
+
+def reads_of(w, day=TODAY):
+    return [r for r in w.g.reads if r[0] == day]
+
+
+def press(w, now):
+    w.st.set_meta(polling.NOW_KEY, f"{now.timestamp():.3f}")
+
+
+# ---- sync --force-wellness ----
+
+def test_a_forced_sync_is_the_morning_read_and_writes_the_advice(world):
+    w = world
+    sync(w, at(8, 35))
+    assert "no sleep for 2026-10-10 yet; asking again from 10:00" in w.log.text
+    w.g.sleep = w.g.readiness = True                                         # the watch has synced
+    m = sync(w, at(8, 55), force=True)
+    assert m["advice"]["action"] == "written" and w.i.records[TODAY]["TrainingAdvice"] in (1, 2, 3, 4)
+    assert w.i.records[TODAY]["sleepSecs"] == 28080
+    asked = len(reads_of(w))
+    for now in (at(9, 15), at(10, 1), at(12, 1)):
+        sync(w, now)
+    assert len(reads_of(w)) == asked                                         # nothing left to read today
+    assert len([x for x in w.i.writes if "TrainingAdvice" in x[1]]) == 1
+
+
+def test_the_sleep_the_bridge_wrote_is_no_sign_of_the_official_link(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    sync(w, at(8, 55), force=True)
+    sync(w, at(16, 5))
+    assert w.st.get_meta("wellness:official_sleep") == "2026-10-01"
+    sync(w, at(6, 30, day=TOMORROW))
+    assert reads_of(w, TOMORROW) == [(TOMORROW, MORNING_ENDPOINTS)]          # at the first time, not at noon
+
+
+def test_nor_is_the_sleep_of_a_backfill_that_took_today_along(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    sync_wellness(w.s, w.g, w.i, w.st, apply=True, force=True, days=[TODAY], today=TODAY)
+    assert w.i.records[TODAY]["sleepSecs"] == 28080 and not w.st.get_meta(f"wellness:morning:{TODAY}")
+    sync(w, at(9, 0))
+    assert w.st.get_meta("wellness:official_sleep") == "2026-10-01"
+
+
+def test_the_official_links_sleep_still_counts_as_one(world):
+    w = world
+    w.i.records[TODAY] = {"sleepSecs": 28080}
+    w.g.sleep = w.g.readiness = True
+    sync(w, at(9, 0))
+    assert w.st.get_meta("wellness:official_sleep") == TODAY.isoformat()
+
+
+def test_a_forced_sync_without_a_night_says_so_and_moves_nothing(world):
+    w = world
+    sync(w, at(8, 35))
+    postponed = w.st.get_meta(f"wellness:next:{TODAY}")
+    w.log.clear()
+    m = sync(w, at(8, 45), force=True)
+    assert "asking again from 10:00" in w.log.text and "advice" not in m
+    assert not w.st.get_meta(f"wellness:morning:{TODAY}")
+    assert w.st.get_meta(f"wellness:next:{TODAY}") == postponed
+
+
+def test_a_forced_dry_run_leaves_the_writing_to_the_next_applied_run(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    m = sync(w, at(8, 55), force=True, apply=False)
+    assert w.i.writes == [] and m["advice"]["action"] == "wait"             # nothing in Intervals to advise from
+    asked = len(reads_of(w))
+    sync(w, at(9, 15))
+    assert w.i.records[TODAY]["sleepSecs"] == 28080 and "TrainingAdvice" in w.i.records[TODAY]
+    assert len(reads_of(w)) == asked                                         # written from the archive
+
+
+def test_a_forced_sync_does_not_leave_a_waiting_advice_waiting(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    w.i.write_wellness, write = (lambda day, changes: write(day, {k: v for k, v in changes.items() if k != "hrv"})
+                                 ), w.i.write_wellness                       # the HRV is late
+    assert sync(w, at(8, 30))["advice"]["action"] == "wait"
+    w.i.write_wellness = write
+    assert "advice" not in sync(w, at(8, 35))                                # its next try is at 08:40
+    assert sync(w, at(8, 36), force=True)["advice"]["action"] == "written"
+
+
+# ---- when it asks again ----
+
+@pytest.mark.parametrize("official, misses, now, text", [
+    ("2026-10-01", [], (5, 0), "asking Garmin from 06:30"),
+    ("2026-10-01", [(8, 35)], (8, 50), "asking Garmin from 10:00"),
+    ("2026-10-01", [(9, 50)], (9, 55), "asking Garmin from 10:20"),          # half an hour after a miss at least
+    ("2026-10-01", [(6, 30), (7, 30), (8, 30)], (9, 0), "asking Garmin from 10:30"),
+    ("2026-10-01", [(20, 5)], (20, 30), "not asking Garmin again today"),
+    ("2026-10-09", [], (7, 0), None),                                        # the official link: waiting is normal
+    ("2026-10-09", [(12, 5)], (12, 10), "asking Garmin once Intervals has it, or from 16:00"),
+    ("2026-10-09", [(20, 5)], (20, 30), "asking Garmin once Intervals has it"),
+])
+def test_a_sync_that_does_not_ask_says_when_it_will(world, official, misses, now, text):
+    w = world
+    w.st.set_meta("wellness:official_sleep", official)
+    for miss in misses:
+        assert "night" not in sync(w, at(*miss))                             # it asked: the log says the rest
+    asked = len(w.g.reads)
+    assert sync(w, at(*now)).get("night") == text and len(w.g.reads) == asked
+
+
+def test_the_time_it_names_is_the_time_it_asks(world):
+    w = world
+    for hour, minute in ((6, 30), (7, 30), (8, 30)):
+        sync(w, at(hour, minute))
+    asked = len(w.g.reads)
+    sync(w, at(10, 20))
+    assert len(w.g.reads) == asked
+    sync(w, at(10, 30))
+    assert len(w.g.reads) == asked + 1
+
+
+def test_the_sync_command_logs_it(tmp_path, monkeypatch, caplog):
+    from garmin_intervals_bridge import cli
+    monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("INTERVALS_API_KEY", "test-key")
+    monkeypatch.setattr(cli, "sync_wellness", lambda *a, **k: {"night": "asking Garmin from 10:00"})
+    with caplog.at_level(logging.INFO):
+        assert cli.main(["sync", "--scope", "wellness", "--apply"]) == 0
+    assert ("Last night's values are not in yet: asking Garmin from 10:00; at once with sync --scope wellness "
+            "--force-wellness --apply") in caplog.text
+
+
+# ---- "Check now" ----
+
+def check(w, now):
+    from garmin_intervals_bridge.sync import wellness_check
+    return wellness_check(w.s, w.g, w.i, w.st, apply=True, now=now, throttle=True)
+
+
+def test_check_now_asks_for_the_night_at_once(world):
+    w = world
+    check(w, at(8, 35))
+    w.g.sleep = w.g.readiness = True
+    assert check(w, at(8, 50))["morning"] == 0                               # its next time is 10:00
+    press(w, at(8, 52))
+    m = check(w, at(8, 52))                                                  # not the ten minutes between checks either
+    assert m["morning"] == 1 and m["advice"]["action"] == "written"
+
+
+def test_check_now_without_a_night_asks_once_and_moves_no_time(world):
+    w = world
+    check(w, at(8, 35))
+    postponed = w.st.get_meta(f"wellness:next:{TODAY}")
+    press(w, at(8, 40))
+    for minute in (40, 45, 50, 55):
+        check(w, at(8, minute))
+    assert len(w.g.reads) == 2 and w.st.get_meta(f"wellness:next:{TODAY}") == postponed
+    w.g.sleep = w.g.readiness = True
+    assert check(w, at(10, 0))["morning"] == 1
+
+
+def test_check_now_costs_no_garmin_request_once_the_night_is_read(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    check(w, at(8, 30))
+    asked = len(w.g.reads)
+    press(w, at(9, 0))
+    check(w, at(9, 0))
+    assert len(w.g.reads) == asked
+
+
+def test_check_now_asks_for_a_late_readiness_again(world):
+    w = world
+    w.g.sleep = True
+    check(w, at(8, 30))
+    for hour, minute in ((9, 0), (9, 30), (10, 0)):
+        check(w, at(hour, minute))                                           # its two tries are used up
+    asked = len(w.g.reads)
+    w.g.readiness = True
+    press(w, at(11, 0))
+    check(w, at(11, 0))
+    assert w.g.reads[asked:] == [(TODAY, ("training_readiness",))] and w.i.records[TODAY]["readiness"] == 81
+
+
+def test_an_old_check_now_is_over(world):
+    w = world
+    check(w, at(8, 35))
+    press(w, at(8, 40))                                                      # then the bridge was down
+    check(w, at(9, 45))
+    assert len(w.g.reads) == 1
+
+
+def test_check_now_reaches_the_poll_of_a_running_bridge(tmp_path):
+    """The wake-up mark the web page sets is the one the wellness check reads."""
+    st, g, i = Store(tmp_path), Garmin(), WellnessIntervals()
+    st.set_meta("wellness:since", "test")
+    st.set_meta(f"wellness:final:{YESTERDAY}", "test")
+    run(tmp_path, st, g, i, at(5, 0), throttle=True)
+    g.sleep = g.readiness = True
+    st.set_meta(polling.NOW_KEY, f"{at(5, 1).timestamp():.3f}")
+    assert polling.due(SimpleNamespace(timezone=TZ), st, at(5, 1).timestamp() + 1, 300) == (True, "asked on the web page")
+    assert run(tmp_path, st, g, i, at(5, 1), throttle=True)["morning"] == 1
+    st.close()

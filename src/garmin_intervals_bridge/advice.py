@@ -76,6 +76,11 @@ def due(enabled: bool, store: Any, prefix: str, day: date, now_ts: float, *, app
     return now_ts >= float(store.get_meta(f"{prefix}:next:{day}") or 0)
 
 
+def at_once(store: Any, prefix: str, day: date) -> None:
+    """Someone asked for the day's values now: a postponed try is due, whatever its waiting time."""
+    store.set_meta(f"{prefix}:next:{day}", "0")
+
+
 def morning(store: Any, prefix: str, name: str, day: date, now: datetime, *, apply: bool,
             compute: Callable[[], dict], describe: Callable[[dict], str]) -> dict:
     """Run `compute` (which returns a result with an `action`) under the once-a-day rules."""

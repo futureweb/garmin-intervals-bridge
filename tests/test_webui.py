@@ -368,6 +368,7 @@ def test_check_now_on_the_status_page(page, env):
     polling.POLL_NOW.clear()
     text = call(page, "POST", "/poll-now", {"csrf": csrf(text)}, cookie=cookie)[2]
     assert "looks for new activities within a minute" in text and polling.POLL_NOW.is_set()
+    assert "Last night's values, if they are not in yet, are asked for too" in text
     polling.POLL_NOW.clear()
     st = Store(config.Settings.from_env().data_dir)
     assert polling.due(config.Settings.from_env(), st, float(st.get_meta(polling.NOW_KEY)), 300) == (

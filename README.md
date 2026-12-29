@@ -351,8 +351,12 @@ totals are complete; a night-time phone sync is enough. If Garmin fails an
 endpoint at that read, the day is read again after one and two more hours,
 and the third read writes what Garmin has; an answer that cannot be read, or
 the same HTTP error as on the day before, holds nothing back. Without the official
-wellness sync, Garmin itself is checked at a few fixed times in the morning,
-and a day that never sees a sync is read anyway at 20:00 the day after. A
+wellness sync, Garmin itself is checked at a few fixed times – 6:30, 7:30, 8:30,
+10:00, 12:00, 16:00 and 20:00, at least half an hour after it had no sleep yet and
+longer after several such answers; the log names the next time –
+and a day that never sees a sync is read anyway at 20:00 the day after. Not
+waiting for that: *Check now* on the web page, or `sync --scope wellness
+--force-wellness --apply`, reads the night at once, with the training advice. A
 normal day costs about 80 Garmin requests (today's files in the morning are
 one of them), plus a few per new activity.
 
@@ -685,7 +689,8 @@ lot of athletes on its own servers; fewer requests are kinder to it:
   `BRIDGE_POLL_HOURS` unless a quiet pace is set. It needs 15 activities in the archive; until
   then it keeps the full pace. What it learned is in the log and on the web page; feedback is
   welcome in the [forum thread](https://forum.intervals.icu/t/132863).
-- *Check now* on the web page looks at once, and at the full pace for the hour after.
+- *Check now* on the web page looks at once, and at the full pace for the hour after. If last night's
+  values are not in yet, it asks Garmin for them as well (about ten requests).
 
 The full runs every 30 minutes go on regardless, and they read Garmin's activity list every
 two hours: nothing is missed, a slower pace only means an activity may arrive later.

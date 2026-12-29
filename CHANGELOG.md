@@ -1,5 +1,30 @@
 # Changelog
 
+## Unreleased
+
+Last night's values when you want them: *Check now* and `--force-wellness` bring the night with the training advice,
+and a sync that has to wait says until when.
+
+### Added
+
+- ***Check now* asks for the night as well**: if last night's values are not in yet, the button on the web page (and
+  the HTTP trigger) asks Garmin for them at once instead of at the next fixed time. Until now it only looked for new
+  activities. Without the official Garmin connection in Intervals the next time could be hours away: Garmin had no
+  sleep at 8:30, the watch synced at 10:40, and the night came at 14:30. Asking by hand does not postpone the
+  scheduled reads; about ten Garmin requests, none once the night is in.
+- **The log says when Garmin is asked again** (thanks Michael.0000 in the forum): "Garmin has no sleep for … yet; asking
+  again from 10:00", and a `sync` that does not ask because an earlier one found nothing says so too. Until now it
+  ended without a word.
+
+### Fixed
+
+- **`sync --force-wellness` writes the training advice** (thanks Michael.0000 in the forum): `TrainingAdvice` and
+  `HRVTrendAdvice` stayed empty, because the forced read did not count as the morning read. Now it does, and the
+  scheduled runs do not read the same night again.
+- **A forced sync no longer delays the next two mornings**: without the official Garmin connection, the next normal
+  sync took the sleep the bridge itself had just written for one that came through that connection, and then waited
+  for it until 12:00 on the two following days instead of asking from 6:30. A `backfill` of today had the same effect.
+
 ## 0.14.7 — 2026-12-24
 
 Garmin's sleep need and recommended bedtime as wellness fields, with two charts; an update fills new fields for the
