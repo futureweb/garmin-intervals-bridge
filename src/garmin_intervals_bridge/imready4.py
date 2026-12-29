@@ -128,7 +128,8 @@ class Advice:
     reference: dict = field(default_factory=dict)
 
     def explain(self) -> dict:
-        out = {k: v for k, v in asdict(self).items() if v not in (None, {}, False)}
+        # a z of exactly 0.0 (the day equals the 30-day mean) is a value: 0.0 == False would drop it
+        out = {k: v for k, v in asdict(self).items() if v is not None and v is not False and v != {}}
         for k in ("z_hrv", "z_resting_hr"):
             if k in out:
                 out[k] = round(out[k], 3)

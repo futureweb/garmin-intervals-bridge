@@ -25,6 +25,10 @@ and a sync that has to wait says until when.
 - **A forced sync no longer delays the next two mornings**: without the official Garmin connection, the next normal
   sync took the sleep the bridge itself had just written for one that came through that connection, and then waited
   for it until 12:00 on the two following days instead of asking from 6:30. A `backfill` of today had the same effect.
+- **Garmin Connect and Personal API together: a forced sync while the Garmin sign-in was down made the bridge read the
+  night again every ten minutes** once the sign-in was back, for the rest of the day. It is read once now.
+- **ImReady4 on a day whose HRV or resting HR is exactly the 30-day mean**: the advice was written, but the run logged
+  it as failed.
 
 ## 0.14.7 — 2026-12-24
 

@@ -134,6 +134,17 @@ def test_a_forced_sync_does_not_leave_a_waiting_advice_waiting(world):
     assert sync(w, at(8, 36), force=True)["advice"]["action"] == "written"
 
 
+def test_a_day_exactly_at_the_mean_is_no_failed_advice(world):
+    """z = 0.0 was dropped from the result; the value was written, the run logged "failed: KeyError"."""
+    w = world
+    w.g.sleep = w.g.readiness = True
+    for day, record in w.i.records.items():
+        record["restingHR"] = 47 if day.toordinal() % 2 else 51               # today's 49 is the mean
+    m = sync(w, at(8, 55), force=True)
+    assert m["advice"]["action"] == "written" and m["advice"]["z_resting_hr"] == 0.0
+    assert "resting HR z +0.00" in w.log.text and "failed" not in w.log.text
+
+
 def test_a_forced_sync_after_a_miss_reads_the_scores_of_the_morning_too(world):
     w = world
     sync(w, at(8, 35))                                                       # read today already, without a night
