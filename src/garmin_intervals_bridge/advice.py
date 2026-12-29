@@ -76,14 +76,10 @@ def due(enabled: bool, store: Any, prefix: str, day: date, now_ts: float, *, app
     return now_ts >= float(store.get_meta(f"{prefix}:next:{day}") or 0)
 
 
-def at_once(store: Any, prefix: str, day: date) -> None:
-    """Someone asked for the day's values now: a postponed try is due, whatever its waiting time."""
-    store.set_meta(f"{prefix}:next:{day}", "0")
-
-
 def morning(store: Any, prefix: str, name: str, day: date, now: datetime, *, apply: bool,
-            compute: Callable[[], dict], describe: Callable[[dict], str]) -> dict:
-    """Run `compute` (which returns a result with an `action`) under the once-a-day rules."""
+            compute: Callable[[], dict], describe: Callable[[dict], str], asked: bool = False) -> dict:
+    """Run `compute` (which returns a result with an `action`) under the once-a-day rules. `asked`: a try
+    someone asked for; when it has to wait, the scheduled tries stay as they are."""
     now_ts = now.timestamp()
     tries = int(store.get_meta(f"{prefix}:tries:{day}") or 0)
 
@@ -95,6 +91,8 @@ def morning(store: Any, prefix: str, name: str, day: date, now: datetime, *, app
         return result
 
     def later(reason: str) -> dict:
+        if asked:
+            return {"action": "wait", "reason": reason}
         if now.hour >= GIVE_UP_HOUR:
             log.info("%s for %s: gave up (%s)", name, day, reason)
             return final({"action": "gave up", "reason": reason})

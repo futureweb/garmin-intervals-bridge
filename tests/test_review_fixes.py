@@ -265,7 +265,7 @@ def test_one_days_intervals_error_does_not_end_the_run(tmp_path):
     i.wellness = wellness
     out = sync_wellness(settings(tmp_path), g, i, st, apply=True, wellness_days=2, today=date(2026, 10, 8),
                         force=True)
-    assert out["failed"] == 1 and out["writes"] == 1 and len(calls) == 2
+    assert out["failed"] == 1 and out["writes"] == 1 and len(set(calls)) == 2
     st.close()
 
 

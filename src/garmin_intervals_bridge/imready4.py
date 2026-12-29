@@ -299,7 +299,8 @@ def _describe(result: dict) -> str:
     return result["action"] + (f" ({result['reason']})" if result.get("reason") else "")
 
 
-def morning(settings: Any, intervals: Any, store: Any, day: date, now: datetime, *, apply: bool) -> dict:
+def morning(settings: Any, intervals: Any, store: Any, day: date, now: datetime, *, apply: bool,
+            asked: bool = False) -> dict:
     """Today's advice, called by wellness_check once the night's values have been read."""
     def compute() -> dict:
         problem = field_problem(find_field(intervals))
@@ -312,6 +313,6 @@ def morning(settings: Any, intervals: Any, store: Any, day: date, now: datetime,
         return apply_day(intervals, day, advice, record, apply=apply)
 
     result = advice_rules.morning(store, "imready4", "ImReady4 advice", day, now, apply=apply, compute=compute,
-                                  describe=_describe)
+                                  describe=_describe, asked=asked)
     return {k: result.get(k) for k in ("action", "value", "advice", "code", "z_hrv", "z_resting_hr",
                                        "intervals_value", "reason") if result.get(k) is not None}

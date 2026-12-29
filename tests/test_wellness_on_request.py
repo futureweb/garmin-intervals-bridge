@@ -13,6 +13,7 @@ from test_wellness_schedule import TODAY, TZ, YESTERDAY, Garmin, at, fresh, run
 from test_wellness_schedule import Intervals as WellnessIntervals
 
 from garmin_intervals_bridge import polling
+from garmin_intervals_bridge.garmin import GarminBlocked
 from garmin_intervals_bridge.store import Store
 from garmin_intervals_bridge.sync import MORNING_ENDPOINTS, sync_wellness
 
@@ -44,8 +45,8 @@ def world(tmp_path, caplog):
     st.close()
 
 
-def sync(w, now, *, force=False, apply=True, days=None):
-    return sync_wellness(w.s, w.g, w.i, w.st, apply=apply, force=force, now=now, days=days)
+def sync(w, now, *, force=False, apply=True):
+    return sync_wellness(w.s, w.g, w.i, w.st, apply=apply, force=force, now=now, today=now.date())
 
 
 def reads_of(w, day=TODAY):
@@ -133,6 +134,60 @@ def test_a_forced_sync_does_not_leave_a_waiting_advice_waiting(world):
     assert sync(w, at(8, 36), force=True)["advice"]["action"] == "written"
 
 
+def test_a_forced_sync_after_a_miss_reads_the_scores_of_the_morning_too(world):
+    w = world
+    sync(w, at(8, 35))                                                       # read today already, without a night
+    w.g.sleep = w.g.readiness = True
+    sync(w, at(8, 55), force=True)
+    assert set(MORNING_ENDPOINTS) <= set(reads_of(w)[-1][1])
+    sync(w, at(11, 0), force=True)                                           # the morning is read: measurements only
+    assert "endurance_score" not in reads_of(w)[-1][1]
+
+
+def test_a_forced_sync_leaves_the_advice_to_the_run_that_looks_for_a_snapshot(world):
+    """The official link wrote a Health Snapshot over the night's HRV: no advice from it that then stays."""
+    w = world
+    w.g.sleep = w.g.readiness = True
+    w.i.records[TODAY] = {"sleepSecs": 28080, "hrv": 61.0, "restingHR": 63}  # the night's HRV is 38
+    m = sync(w, at(9, 0), force=True)
+    assert "advice" not in m and "TrainingAdvice" not in w.i.records[TODAY] and "follows with the next run" in w.log.text
+    m = sync(w, at(9, 30))
+    assert m["snapshot_checks"] == 1 and m["advice"]["action"] == "written"
+    assert sync(w, at(10, 0), force=True).get("advice") is None              # done for today
+
+
+def test_a_daily_forced_sync_keeps_the_official_link_known(world):
+    w = world
+    w.i.records[TODAY] = {"sleepSecs": 28080}                                # came through the official link
+    w.g.sleep = w.g.readiness = True
+    sync(w, at(9, 0), force=True)
+    assert w.st.get_meta("wellness:official_sleep") == TODAY.isoformat()
+
+
+def test_a_forced_read_without_the_direct_login_takes_the_morning_not_back(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    sync(w, at(8, 30))
+    snapshot = w.g.snapshot
+    w.g.snapshot = lambda day, endpoints=None: {**snapshot(day, endpoints), "deferred": ["sleep"]}
+    sync(w, at(9, 0), force=True)
+    assert w.st.get_meta(f"wellness:morning:{TODAY}") == "ok"
+
+
+def test_a_forced_sync_reads_garmin_when_intervals_does_not_answer(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    answer, calls = w.i.wellness, []
+
+    def first_fails(day):
+        calls.append(day)
+        if day == TODAY and calls.count(TODAY) == 1:
+            raise ConnectionError
+        return answer(day)
+    w.i.wellness = first_fails
+    assert sync(w, at(9, 0), force=True)["advice"]["action"] == "written"
+
+
 # ---- when it asks again ----
 
 @pytest.mark.parametrize("official, misses, now, text", [
@@ -154,6 +209,23 @@ def test_a_sync_that_does_not_ask_says_when_it_will(world, official, misses, now
     assert sync(w, at(*now)).get("night") == text and len(w.g.reads) == asked
 
 
+def test_a_sleep_in_intervals_that_garmin_does_not_have_names_the_waiting_time(world):
+    w = world
+    w.i.records[TODAY] = {"sleepSecs": 25000}                                # another device's, say
+    sync(w, at(7, 0))
+    assert "asking again from 07:30" in w.log.text
+    assert sync(w, at(7, 10))["night"] == "asking Garmin from 07:30"
+    asked = len(w.g.reads)
+    sync(w, at(7, 30))
+    assert len(w.g.reads) == asked + 1
+
+
+def test_a_forced_sync_before_any_scheduled_one_names_no_past_time(world):
+    w = world
+    sync(w, at(9, 0), force=True)
+    assert "asking again with the next run" in w.log.text
+
+
 def test_the_time_it_names_is_the_time_it_asks(world):
     w = world
     for hour, minute in ((6, 30), (7, 30), (8, 30)):
@@ -165,15 +237,18 @@ def test_the_time_it_names_is_the_time_it_asks(world):
     assert len(w.g.reads) == asked + 1
 
 
-def test_the_sync_command_logs_it(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize("terminal", [True, False])
+def test_the_sync_command_logs_it_in_a_terminal_not_for_a_timer(tmp_path, monkeypatch, caplog, capsys, terminal):
     from garmin_intervals_bridge import cli
+    monkeypatch.setattr("sys.stderr.isatty", lambda: terminal)
     monkeypatch.setenv("BRIDGE_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("INTERVALS_API_KEY", "test-key")
     monkeypatch.setattr(cli, "sync_wellness", lambda *a, **k: {"night": "asking Garmin from 10:00"})
     with caplog.at_level(logging.INFO):
         assert cli.main(["sync", "--scope", "wellness", "--apply"]) == 0
-    assert ("Last night's values are not in yet: asking Garmin from 10:00; at once with sync --scope wellness "
-            "--force-wellness --apply") in caplog.text
+    assert (("Last night's values are not in yet: asking Garmin from 10:00; at once with sync --scope wellness "
+             "--force-wellness --apply") in caplog.text) is terminal
+    assert '"night": "asking Garmin from 10:00"' in capsys.readouterr().out
 
 
 # ---- "Check now" ----
@@ -200,7 +275,8 @@ def test_check_now_without_a_night_asks_once_and_moves_no_time(world):
     press(w, at(8, 40))
     for minute in (40, 45, 50, 55):
         check(w, at(8, minute))
-    assert len(w.g.reads) == 2 and w.st.get_meta(f"wellness:next:{TODAY}") == postponed
+    assert w.g.reads[1:] == [(TODAY, ("sleep",))]                            # one request, not the whole morning read
+    assert w.st.get_meta(f"wellness:next:{TODAY}") == postponed
     w.g.sleep = w.g.readiness = True
     assert check(w, at(10, 0))["morning"] == 1
 
@@ -226,6 +302,44 @@ def test_check_now_asks_for_a_late_readiness_again(world):
     press(w, at(11, 0))
     check(w, at(11, 0))
     assert w.g.reads[asked:] == [(TODAY, ("training_readiness",))] and w.i.records[TODAY]["readiness"] == 81
+
+
+def test_check_now_does_not_postpone_an_advice_that_waits(world):
+    w = world
+    w.g.sleep = w.g.readiness = True
+    w.i.write_wellness, write = (lambda day, changes: write(day, {k: v for k, v in changes.items() if k != "hrv"})
+                                 ), w.i.write_wellness                       # the HRV is late
+    assert check(w, at(8, 30))["advice"]["action"] == "wait"                 # its next try: 08:40
+    for minute in (32, 34, 36, 38):
+        press(w, at(8, minute))
+        assert check(w, at(8, minute))["advice"]["action"] == "wait"
+    w.i.records[TODAY]["hrv"] = 38
+    assert check(w, at(8, 41))["advice"]["action"] == "written"
+
+
+def test_check_now_outlasts_an_outage_of_intervals_not_one_of_garmin(world):
+    w = world
+    check(w, at(8, 35))
+    w.g.sleep = w.g.readiness = True
+    press(w, at(8, 40))
+    answer = w.i.wellness
+
+    def down(day):
+        raise ConnectionError
+    w.i.wellness = down
+    with pytest.raises(ConnectionError):
+        check(w, at(8, 40))
+    w.i.wellness, snapshot = answer, w.g.snapshot
+
+    def blocked(day, endpoints=None):
+        raise GarminBlocked("blocked")
+    w.g.snapshot = blocked
+    with pytest.raises(GarminBlocked):
+        check(w, at(8, 50))                                                  # the press is still there, and Garmin asked
+    w.g.snapshot = snapshot
+    assert check(w, at(9, 1))["morning"] == 0                                # a blocked Garmin is not asked at each poll
+    press(w, at(9, 12))
+    assert check(w, at(9, 12))["morning"] == 1
 
 
 def test_an_old_check_now_is_over(world):

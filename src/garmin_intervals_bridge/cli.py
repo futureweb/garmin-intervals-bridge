@@ -1306,7 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
                         results["wellness"] = sync_wellness(settings, garmin, intervals, store,
                             apply=args.apply, wellness_days=args.wellness_days,
                             force=args.force_wellness)
-                        if results["wellness"].get("night"):       # a sync by hand that would else say nothing
+                        if results["wellness"].get("night") and sys.stderr.isatty():
+                            # a sync by hand would else end without a word; a timer's would say it all night
                             log.info("Last night's values are not in yet: %s; at once with sync --scope wellness "
                                      "--force-wellness%s", results["wellness"]["night"],
                                      " --apply" if args.apply else "")

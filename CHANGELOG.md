@@ -10,11 +10,12 @@ and a sync that has to wait says until when.
 - ***Check now* asks for the night as well**: if last night's values are not in yet, the button on the web page (and
   the HTTP trigger) asks Garmin for them at once instead of at the next fixed time. Until now it only looked for new
   activities. Without the official Garmin connection in Intervals the next time could be hours away: Garmin had no
-  sleep at 8:30, the watch synced at 10:40, and the night came at 14:30. Asking by hand does not postpone the
-  scheduled reads; about ten Garmin requests, none once the night is in.
+  sleep at 8:30, the watch synced at 10:40, and the night came at 14:30. A Training Readiness that is still missing
+  is asked for again too, and a training advice that waits for a value is tried again. Asking by hand does not
+  postpone the scheduled reads. It costs one Garmin request, and about ten more when the night is there.
 - **The log says when Garmin is asked again** (thanks Michael.0000 in the forum): "Garmin has no sleep for … yet; asking
-  again from 10:00", and a `sync` that does not ask because an earlier one found nothing says so too. Until now it
-  ended without a word.
+  again from 10:00". A `sync` started in a terminal that does not ask because an earlier one found nothing says so
+  too; until now it ended without a word. For a timer the time is in the result it prints (`night`).
 
 ### Fixed
 

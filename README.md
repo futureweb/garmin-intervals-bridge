@@ -690,7 +690,7 @@ lot of athletes on its own servers; fewer requests are kinder to it:
   then it keeps the full pace. What it learned is in the log and on the web page; feedback is
   welcome in the [forum thread](https://forum.intervals.icu/t/132863).
 - *Check now* on the web page looks at once, and at the full pace for the hour after. If last night's
-  values are not in yet, it asks Garmin for them as well (about ten requests).
+  values are not in yet, it asks Garmin for them as well: one request, and about ten more when the night is there.
 
 The full runs every 30 minutes go on regardless, and they read Garmin's activity list every
 two hours: nothing is missed, a slower pace only means an activity may arrive later.
