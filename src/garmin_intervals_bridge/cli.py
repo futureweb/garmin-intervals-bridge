@@ -194,6 +194,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="enrich = official import stays on, the bridge adds what Garmin stripped (default); "
                           "upload = official import off, the bridge uploads every original as your own file; "
                           "backup = Garmin only, your data into the data folder, no Intervals (default: BRIDGE_MODE)")
+    run.add_argument("--scope", choices=["all", "activities", "wellness"],
+                     help="Only activities or only wellness (default: all, or BRIDGE_SCOPE); not in backup mode")
     run.add_argument("--poll-seconds", type=int,
                      help="Seconds between polls: Intervals in enrich mode (default 300), Garmin in upload mode "
                           "(default 600, min 300); also BRIDGE_POLL_SECONDS. BRIDGE_POLL_HOURS=10-18 polls only "
@@ -373,12 +375,17 @@ def _lock_wait(args: argparse.Namespace) -> float:
     return 0
 
 
-def _free_parts(data_dir: Path, cycle: ExitStack, busy: set[str], log: logging.Logger) -> set[str]:
-    """Activities and wellness, each held for this one cycle of the run loop – unless a backfill
-    (or a manual sync) is working on it: then the loop leaves that part alone and goes on with it
-    once it is done. Said once when a part becomes busy and once when it is free again."""
+PARTS = ("activities", "wellness")
+
+
+def _free_parts(data_dir: Path, cycle: ExitStack, busy: set[str], log: logging.Logger,
+                parts: tuple[str, ...] = PARTS) -> set[str]:
+    """Activities and wellness (or the one of them `run` works on), each held for this one cycle of
+    the run loop – unless a backfill (or a manual sync) is working on it: then the loop leaves that
+    part alone and goes on with it once it is done. Said once when a part becomes busy and
+    once when it is free again."""
     free = set()
-    for part in ("activities", "wellness"):
+    for part in parts:
         try:
             cycle.enter_context(single_instance(data_dir, (part,)))
         except InstanceBusy:
@@ -405,7 +412,7 @@ def _gear_recent(settings: Settings, store: Store, intervals: IntervalsClient, *
 
 
 def run_loop(settings: Settings, store: Store, *, apply: bool, poll_seconds: int, sync_minutes: int,
-             iterations: int | None = None, mode: str = "enrich") -> int:
+             iterations: int | None = None, mode: str = "enrich", scope: str = "all") -> int:
     """What the three systemd timers do, in one long-running process.
 
     A fresh Garmin session per full run (like the timer), the cheap poll in between –
@@ -415,7 +422,11 @@ def run_loop(settings: Settings, store: Store, *, apply: bool, poll_seconds: int
 
     Upload mode (official import off): the poll asks Garmin for new activities and
     uploads their originals; the full run does the same plus wellness.
+
+    `scope`: activities or wellness alone; the other part is neither read, written nor held,
+    so another process may work on it.
     """
+    parts = PARTS if scope == "all" else (scope,)
     log = logging.getLogger("bridge")
     intervals = IntervalsClient(settings.intervals_api_key, settings.intervals_athlete_id)
     garmin = _source(settings, store, intervals, apply=apply)
@@ -424,8 +435,9 @@ def run_loop(settings: Settings, store: Store, *, apply: bool, poll_seconds: int
     # only a web page in this process can wake the loop ("Check now"); one elsewhere waits for the tick
     waker = polling.POLL_NOW if getattr(settings, "ui_port", None) else None
     polling.ACTIVE.update(fast=poll_seconds, mode=mode)
-    log.info("garmin-intervals-bridge %s running (%s mode): polls %s; full run every %d min, %s", __version__,
-             mode, polling.schedule_text(settings, store, time.time(), poll_seconds), sync_minutes,
+    log.info("garmin-intervals-bridge %s running (%s mode%s): polls %s; full run every %d min, %s", __version__,
+             mode, "" if scope == "all" else f", {scope} only",
+             polling.schedule_text(settings, store, time.time(), poll_seconds), sync_minutes,
              "writing to Intervals" if apply else "DRY RUN (add --apply to write)")
     store.set_meta(BRIDGE_INSTALL, json.dumps(install()))   # for a web page from another install (webui)
     source = getattr(settings, "timezone_source", "BRIDGE_TIMEZONE")
@@ -438,7 +450,7 @@ def run_loop(settings: Settings, store: Store, *, apply: bool, poll_seconds: int
         now = time.time()
         cycle = ExitStack()                             # the parts this cycle holds, given back before the pause
         try:
-            free = _free_parts(settings.data_dir, cycle, busy, log)
+            free = _free_parts(settings.data_dir, cycle, busy, log, parts)
             if intervals_paused(store):
                 pass                                    # Intervals asked for a break (429): nothing at all
             elif now >= next_sync and not free:
@@ -486,7 +498,7 @@ def run_loop(settings: Settings, store: Store, *, apply: bool, poll_seconds: int
                 log.info("Full run: %d activities seen, %d %s; wellness %d days checked, %d written; "
                          "%d Garmin requests", a.get("seen", 0), done, label, w.get("days_checked", 0),
                          w.get("writes", 0), garmin.requests)
-                next_sync, failures = now + (sync_minutes * 60 if len(free) == 2 else PART_BUSY_RETRY), 0
+                next_sync, failures = now + (sync_minutes * 60 if len(free) == len(parts) else PART_BUSY_RETRY), 0
             elif not polling.due(settings, store, now, poll_seconds, mode)[0]:
                 pass                                    # quiet hours, or not yet: the full runs go on
             elif mode == "upload":
@@ -1146,6 +1158,8 @@ def main(argv: list[str] | None = None) -> int:
                     # Intervals asked for no minute polling: every 5 minutes by default
                     poll = args.poll_seconds or settings.poll_seconds or (600 if mode == "upload" else 300)
                     every = args.sync_minutes or (settings.backup_hours * 60 if mode == "backup" else 30)
+                    if mode == "backup" and args.scope not in (None, "all"):
+                        raise ValueError("--scope does not go with backup mode: it always backs up both")
                     if poll < (300 if mode == "upload" else 30) or every < 5:
                         raise ValueError("--poll-seconds too small for this mode, or --sync-minutes < 5")
                     if settings.ui_port:
@@ -1158,7 +1172,8 @@ def main(argv: list[str] | None = None) -> int:
                             return run_backup_loop(settings, store, every_minutes=every,
                                                    iterations=args.iterations)
                     return run_loop(settings, store, apply=args.apply, poll_seconds=poll,
-                                    sync_minutes=every, iterations=args.iterations, mode=mode)
+                                    sync_minutes=every, iterations=args.iterations, mode=mode,
+                                    scope=args.scope or settings.scope)
                 if args.cmd == "backup":
                     if args.start:
                         start = date.fromisoformat(args.start)

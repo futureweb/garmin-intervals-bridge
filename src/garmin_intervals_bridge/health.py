@@ -49,6 +49,7 @@ GIVEN_UP = "activities given up"   # the list of those named before: information
 # Raw sources that exist only when the athlete logs something (scale, food and drink log, blood
 # pressure) or starts it (Health Snapshot): their absence is no dropout.
 USER_LOGGED = ("body_composition", "nutrition", "hydration", "health_snapshots", "blood_pressure")
+NOT_DAILY = ("max_metrics",)     # VO2max: only on days with a new estimate, rest days have none
 
 
 def _today(settings: Any) -> date:
@@ -261,7 +262,7 @@ def silent_error_checks(settings: Any, store: Any, *, now: float | None = None) 
         def fields_of(snapshot: dict) -> set[str]:
             day = date.fromisoformat(snapshot["date"])
             data = {k: v for k, v in (snapshot.get("data") or {}).items()
-                    if k not in USER_LOGGED and (supported is None or k in supported)}
+                    if k not in USER_LOGGED + NOT_DAILY and (supported is None or k in supported)}
             if source == "personal" and isinstance(data.get("sleep"), dict):
                 data["sleep"] = {"dailySleepDTO": data["sleep"].get("dailySleepDTO")}
             native, custom = map_wellness({**snapshot, "data": data}, day, today, profile)

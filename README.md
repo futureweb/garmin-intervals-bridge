@@ -7,8 +7,8 @@
 **Set up in five minutes:** [Windows](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/WINDOWS.md) · [Mac](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/MAC.md) · [Synology](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/SYNOLOGY.md) · [Unraid](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/UNRAID.md) · [Home Assistant](https://github.com/futureweb/garmin-intervals-bridge/blob/main/docs/HOME_ASSISTANT.md) · [Linux & Docker](https://github.com/futureweb/garmin-intervals-bridge#running-it)
 
 - **Your Garmin metrics back** on every activity — Stamina, Recovery Time, VO₂max, Performance
-  Condition, Training Effect, Sweat Loss … from the original file, nothing duplicated, training
-  load untouched.
+  Condition, Training Effect, Sweat Loss … from the original file, nothing duplicated. The bridge
+  never writes Intervals' training load.
 - **The wellness the official sync misses** — night SpO₂, respiration, HRV details, sleep
   stages, Body Battery, stress, readiness, logged nutrition, endurance & hill scores, race
   predictions … and the past, backfilled.
@@ -107,7 +107,8 @@ what you have; with both, each takes its part:
 | Weight and body fat; fitness age | ✓ | ✓ | sign-in |
 | Blood pressure | ✓ | – | sign-in |
 | Training Readiness, recovery time, acute and chronic load | ✓ | – | sign-in |
-| VO₂max (running, cycling), endurance and hill scores, race predictions | ✓ | – | sign-in |
+| VO₂max (running, cycling) | ✓ | ✓ | sign-in |
+| Endurance and hill scores, race predictions | ✓ | – | sign-in |
 | Health Snapshots and the watch's own wellness files | ✓ | – | sign-in |
 | Account backup: devices, records, workouts, training plans | ✓ | – | sign-in |
 
@@ -234,7 +235,7 @@ installation in front. In Home Assistant the web page's *Actions* take the place
 | `imready4 [--date D \| --from D [--to D]] [--compare] [--apply] [--overwrite]` | ImReady4-compatible training advice into `TrainingAdvice`: preview, comparison with existing values, filling the past; see [Training advice](#training-advice-imready4). |
 | `hrvtrend [--date D \| --from D [--to D]] [--compare] [--apply] [--overwrite]` | Experimental trend advice into its own field `HRVTrendAdvice`, compared with ImReady4's; see [docs/HRV_TREND.md](docs/HRV_TREND.md). |
 | `kcal-balance [--from D] [--to D] [--apply]` | The energy balance `GarminKcalBalance` from the intake Intervals holds – also one typed in later – minus Garmin's burn, for finished days. The scheduled run keeps the last 7 days in line; this is for older ones (also on the web page, *Actions → The past*). |
-| `run [--apply] [--mode …] [--poll-seconds N] [--sync-minutes N]` | Keep running in one process: a poll every 5 minutes (see [How often it looks](#how-often-it-looks)), a full run every 30 minutes, the daily health check (what autostart, the containers and the Home Assistant app start). See [Running it](#running-it). |
+| `run [--apply] [--mode …] [--scope activities\|wellness] [--poll-seconds N] [--sync-minutes N]` | Keep running in one process (`--scope`: only activities or only wellness): a poll every 5 minutes (see [How often it looks](#how-often-it-looks)), a full run every 30 minutes, the daily health check (what autostart, the containers and the Home Assistant app start). See [Running it](#running-it). |
 | `status [--check]` | Pending uploads and failed activities with their retry time. `--check`: exit 1 when the bridge has stopped working – no run for twice the expected time (the container image's healthcheck). |
 | `reset-pending --activity-id <garmin id> --i-checked-intervals` | Upload mode: clear a pending upload after you checked Intervals by hand. |
 | `snapshot-account [--history-from DATE]` | Archive what is not a time series: profile, settings, devices, zones, gear, records, badges, workouts, plans, the calendar. |
@@ -276,7 +277,10 @@ thing it ever writes there is the corrected values of a merged virtual ride, and
   comments, edited intervals, RPE, gear and tags stay (intervals nobody edited are found anew
   in the complete file); **nothing is deleted**. Intervals
   still shows the activity as Garmin's import (`source: GARMIN_CONNECT`). Works for the
-  past too: `backfill --scope activities --from DATE --swap --apply`.
+  past too: `backfill --scope activities --from DATE --swap --apply`. It replaces every copy that
+  is not the original byte for byte, also where Garmin left nothing out: Intervals then holds the
+  original itself. The bridge does not write the training load here either, but Intervals reads the
+  activity anew from the new file, and one user saw the load of a few walks move by 1–2 points.
 - `upload`: the original as **a new activity of your own** (your upload, not
   Garmin-sourced data), carrying over what you may have set already (name, description,
   the paired workout, type, RPE, feel, tags, gear, commute/race, ignore settings), then
@@ -763,6 +767,7 @@ win. Relative paths in a settings file count from its folder.
 | `BRIDGE_NOTIFY_URL` | | Tools next to the bridge that want to know what is new (several: comma-separated). One small POST each, no values: `{"event": "activities", "new": 2}` after a run that saw or brought new activities, `{"event": "wellness", "days": ["2026-11-01"]}` after one that wrote wellness values, the night's included (plus `source` and `version`). For [intervals-summits](https://github.com/futureweb/intervals-summits): `http://127.0.0.1:8766/sync` |
 | `BRIDGE_BACKUP_HOURS` | `12` | Backup mode: hours between runs (1–168); a day's wellness is taken once it is final either way |
 | `BRIDGE_MODE` | `enrich` | What `run` does without `--mode`: `enrich`, `upload` or `backup` (Garmin only, no Intervals) |
+| `BRIDGE_SCOPE` | `all` | What `run` works on without `--scope`: `all`, `activities` or `wellness`; not used in backup mode |
 | `BRIDGE_POLL_SECONDS` | `300` (upload mode `600`) | Seconds between the looks for new activities, of `run` (`--poll-seconds` wins) and of the `watch` timer; the fastest pace, in the adaptive mode too ([How often it looks](#how-often-it-looks)) |
 | `BRIDGE_POLL_HOURS` | always | Look only in these hours, e.g. `10-18` or `6-9,16-22` (`22-6` runs over midnight). Outside them not at all – or every `BRIDGE_POLL_QUIET_SECONDS`; the half-hourly full runs go on, so an activity still arrives (within about two hours) and so does last night's wellness |
 | `BRIDGE_POLL_QUIET_SECONDS` | | Outside `BRIDGE_POLL_HOURS` look this often instead of not at all, and at unusual times in the adaptive mode (there `1800` by default); at the full pace again for an hour after a new activity |

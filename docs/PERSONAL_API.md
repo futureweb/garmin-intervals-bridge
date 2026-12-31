@@ -105,7 +105,8 @@ invented as zeros.
 | Weight, body composition, weigh-ins | `weight/range/S/E?includeAll=true`; all target-day `dailyWeightSummaries[].allWeightMetrics`, latest first | Direct |
 | Fitness age | Single dictionary, also accepting the older array shape | Direct |
 | Daily heart rate, SpO₂/acclimation | Supported archive endpoints | Direct |
-| Readiness, training status/load, VO₂max, endurance/hill scores, predictions | Missing as daily datasets | Direct |
+| VO₂max (running, cycling) | Supported; an empty list on a day without a new estimate; no heat and altitude acclimation | Direct |
+| Readiness, training status/load, endurance/hill scores, predictions | Missing as daily datasets | Direct |
 | Lifestyle, blood pressure, lactate threshold, intraday steps/stress/floors, separate RHR and event feeds | Missing | Direct |
 | Activity weather, gear, exercise sets, typed splits and split-summary extras | Missing as separate datasets | Direct |
 | Original wellness files and FIT Health Snapshots | Missing | Direct |

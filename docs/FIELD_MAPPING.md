@@ -129,7 +129,7 @@ sign-in, and with both (hybrid) nothing is missing.
 | `spO2` | `sleep.dailySleepDTO.averageSpO2Value` | % | ✓ |
 | `respiration` | `sleep.dailySleepDTO.averageRespirationValue` | breaths/min | ✓ |
 | `readiness` | morning training readiness `score` | 0–100 | – |
-| `vo2max` | `max_metrics.generic.vo2MaxPreciseValue` | ml/kg/min (running) | – |
+| `vo2max` | `max_metrics.generic.vo2MaxPreciseValue` | ml/kg/min (running) | ✓ |
 | `steps` | `stats.totalSteps` | yesterday or older | ✓ |
 | `floorsClimbed` | `stats.floorsAscended` | yesterday or older | ✓ |
 | `hydrationVolume` | `hydration.valueInML / 1000` | litres | ✓ |
@@ -171,7 +171,7 @@ definitions with the same code are reused, never changed.
 | `GarminFitnessAge` | fitness age | both | ✓ |
 | `GarminPredicted5KSeconds`, `…10KSeconds`, `…HalfSeconds`, `…MarathonSeconds` | race predictions | both | – |
 | `GarminSweatLossLitres` | `hydration.sweatLossInML / 1000` | both | – |
-| `GarminVO2MaxCycling` | `max_metrics.cycling` | both | – |
+| `GarminVO2MaxCycling` | `max_metrics.cycling` | both | ✓ |
 | `GarminSleepSpO2Lowest` | `sleep.dailySleepDTO.lowestSpO2Value` | both | ✓ |
 | `GarminSleepRespirationLowest`, `…Highest` | `sleep.dailySleepDTO.lowest/highestRespirationValue` | both | ✓ (from the hourly averages: 1–2 breaths/min wider than Garmin Connect shows) |
 | `GarminSleepBodyBatteryChange` | `sleep.bodyBatteryChange` (may be negative) | both | – |

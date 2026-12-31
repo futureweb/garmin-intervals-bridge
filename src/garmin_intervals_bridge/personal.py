@@ -22,18 +22,18 @@ ROOT = "https://personal.connectapi.garmin.com"
 TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"
 SETTINGS_PATH = "/userprofile-service/userprofile/settings"
 DAY_KEYS = frozenset(("stats", "sleep", "hrv", "body_battery", "nutrition", "hydration",
-                      "body_composition", "weigh_ins", "fitness_age", "heart_rates", "spo2"))
+                      "body_composition", "weigh_ins", "fitness_age", "heart_rates", "spo2", "max_metrics"))
 HYBRID_KEYS = frozenset(("stats", "hrv", "body_battery", "nutrition"))
 PAUSE_KEY = "personal:paused_until"
 AUTH_WAIT_KEY = "notice:personal_authorization"
-KEY_ALONE_MISSING = ("Training Readiness, recovery time, acute and chronic load and training status; VO2max, "
+KEY_ALONE_MISSING = ("Training Readiness, recovery time, acute and chronic load and training status; "
                      "endurance and hill scores and race predictions; the night's skin temperature and Body Battery "
                      "change; sweat loss; blood pressure; Health Snapshots and the watch's own wellness files; gear "
                      "and the activity extras (weather, splits, exercise sets); the account backup")
 KEY_ALONE = (f"With the Personal API key alone these stay empty: {KEY_ALONE_MISSING}. "
              "To get them, sign in to Garmin Connect as well, with the Garmin source auto or hybrid.")
 COVERAGE = ("Personal API coverage: activities and supported daily wellness; partial sleep and account data. "
-            "No activity extras, gear, original wellness files, readiness or other training metrics. "
+            "No activity extras, gear, original wellness files, readiness or training metrics besides VO2max. "
             "The archive is a partial mirror. See docs/PERSONAL_API.md.")
 
 
@@ -185,7 +185,7 @@ def adapt(key: str, payload: Any, day: date) -> Any:
     """Only documented conversions; unselected entries remain in raw_personal."""
     target = day.isoformat()
     expected = (dict, list) if key in ("fitness_age", "body_composition", "weigh_ins") else (
-        list if key in ("hydration", "body_battery") else dict)
+        list if key in ("hydration", "body_battery", "max_metrics") else dict)
     if payload is not None and not isinstance(payload, expected):
         raise ValueError(f"Unexpected Personal API {key} response shape")
     if key == "sleep":
@@ -572,6 +572,8 @@ class PersonalGarminSource:
             "fitness_age": (f"/fitnessage-service/fitnessage/v2/{d}", {"fullHistoryScan": "true"}),
             "heart_rates": ("/wellness-service/wellness/dailyHeartRate", {"date": d}),
             "spo2": (f"/wellness-service/wellness/daily/spo2acclimation/{d}", {}),
+            # [] on a day without a new estimate; the sign-in's heat and altitude acclimation is not in it
+            "max_metrics": (f"/metrics-service/metrics/maxmet/daily/{d}/{d}", {}),
         }
         wanted = set(DAY_ENDPOINTS if endpoints is None else endpoints)
         out = {"date": d, "source": "personal", "data": {}, "errors": {}, "provenance": {},

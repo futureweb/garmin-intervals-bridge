@@ -168,6 +168,7 @@ def _garmin_source() -> str:
 
 MODES = ("enrich", "upload", "backup")
 POLL_MODES = ("fixed", "adaptive")
+SCOPES = ("all", "activities", "wellness")
 SWAP_METHODS = ("replace", "upload")
 
 
@@ -195,6 +196,14 @@ def _mode() -> str:
     if mode not in MODES:
         raise ValueError(f"BRIDGE_MODE must be one of {', '.join(MODES)}")
     return mode
+
+
+def _scope() -> str:
+    """BRIDGE_SCOPE: what `run` works on without --scope – all (default), only activities, or only wellness."""
+    scope = os.getenv("BRIDGE_SCOPE", "").strip().lower() or "all"
+    if scope not in SCOPES:
+        raise ValueError(f"BRIDGE_SCOPE must be one of {', '.join(SCOPES)}")
+    return scope
 
 
 def _poll_mode() -> str:
@@ -390,6 +399,7 @@ class Settings:
     poll_quiet_seconds: int | None = None
     poll_mode: str = "fixed"
     mode: str = "enrich"
+    scope: str = "all"
     backup_hours: int = 12
     garmin_source: str = "auto"
     garmin_personal_api_key: str = field(default="", repr=False)
@@ -456,6 +466,7 @@ class Settings:
                                 if _text("BRIDGE_POLL_QUIET_SECONDS") else None),
             poll_mode=_poll_mode(),
             mode=_mode(),
+            scope=_scope(),
             backup_hours=_positive_int("BRIDGE_BACKUP_HOURS", 12, 168),
             swap=_flag("BRIDGE_SWAP"),
             swap_method=_swap_method(),
