@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.14.9 — 2026-12-31
+
+VO₂max with the Personal API key alone, and a background bridge that works on activities or wellness only.
+
+### Added
+
+- **VO₂max with the Personal API key alone** (thanks NotSoTurboTippy in the forum, who found the endpoint): running
+  and cycling, the same values as through the Garmin sign-in. One more Garmin request per read; Garmin has a value
+  only on days with a new estimate. The past: `backfill --scope wellness --from DATE --endpoints max_metrics
+  --force-wellness --apply`.
+- **`run --scope activities`** (or `wellness`; for autostart and containers `BRIDGE_SCOPE`): the background bridge
+  works on one part only, as `sync --scope` could already (thanks NotSoTurboTippy in the forum).
+
+### Changed
+
+- The README says that a swap replaces every copy that is not the original byte for byte, and that Intervals' training
+  load can differ slightly afterwards (seen by NotSoTurboTippy: 1–2 points on 4 of 15 activities).
+
+### Fixed
+
+- **No more "wellness fields stopped arriving" for VO₂max after two rest days**: Garmin has a value only on days with a
+  new estimate, so the daily check leaves it out.
+
 ## 0.14.8 — 2026-12-29
 
 Last night's values when you want them: *Check now* and `--force-wellness` bring the night with the training advice,
