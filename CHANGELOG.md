@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A merged virtual ride is corrected on Garmin Connect in the same run** (`BRIDGE_VIRTUAL_MERGE_GARMIN`; reported by
+  Michael.0000 in the forum). Intervals recalculates the ride after the merge, so until now the correction came with the
+  next full run – with one `sync` a day from a timer of your own, a day later, and the log did not say so. Now the run
+  that merged the ride waits up to a minute for Intervals and then corrects Garmin Connect. If Intervals takes longer,
+  or the Garmin sign-in is not there, the log says why it waits for the next full run.
+
 ## 0.14.9 — 2026-12-31
 
 VO₂max with the Personal API key alone, and a background bridge that works on activities or wellness only.

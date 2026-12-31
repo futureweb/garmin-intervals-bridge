@@ -6,17 +6,29 @@ recalculates the average speed, and an edited activity is no longer "original".
 """
 import copy
 import json
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
-from test_vmerge import R0, WARMUP, Intervals, Ride, on, setup
+import requests
+from test_sync import GarminFake
+from test_vmerge import R0, WARMUP, Intervals, Ride, http_error, on, setup
 from test_webui import call, csrf, env, page, signed_in  # noqa: F401  (fixtures)
 
-from garmin_intervals_bridge import cli, config, sources, vmerge, vmerge_garmin
+from garmin_intervals_bridge import cli, config, sources, sync, vmerge, vmerge_garmin
 from garmin_intervals_bridge.garmin import GarminBlocked, GarminSource
 from garmin_intervals_bridge.vmerge import merge_activity, merge_state
 from garmin_intervals_bridge.vmerge_garmin import GARMIN_KEY, NOTICE_KEY, correct, record, undo
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch):
+    """The waits for Intervals after a merge, noted instead of slept."""
+    slept = []
+    monkeypatch.setattr(vmerge_garmin.time, "sleep", slept.append)
+    return slept
+
 
 GID = "555"                              # the Garmin activity behind i100 (its external_id)
 START = datetime.fromtimestamp(R0 + WARMUP - 4, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.0")   # Ride(clock=4)
@@ -359,16 +371,22 @@ class Recalculating(Intervals):
         self.objs["i100"].update(icu_distance=merge_state(st, "i100")["distance"], **MERGED)
 
 
-def test_the_run_corrects_garmin_once_intervals_has_recalculated(tmp_path, may):
+def test_the_run_corrects_garmin_once_intervals_has_recalculated(tmp_path, may, pauses, caplog):
     st = setup(tmp_path, clock=4)[2]
     i = Recalculating(Ride(clock=4))
     g = Garmin()
     m = {}
+    caplog.set_level("INFO")
     vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
-    assert m == {"vmerge_merged": 1} and g.reads == 0                     # not in the run that merged
-    m = {}
-    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
-    assert m == {"vmerge_garmin_not_now": 1} and g.reads == 0             # Intervals still on the old values
+    assert m == {"vmerge_merged": 1, "vmerge_garmin_not_now": 1} and g.reads == 0      # not within the minute
+    assert pauses == [5, 10, 15, 30] and "the next full run tries again" in caplog.text
+    for _ in range(2):
+        m = {}
+        caplog.clear()
+        vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
+        assert m == {"vmerge_garmin_not_now": 1} and g.reads == 0         # Intervals still on the old values
+        assert ("not corrected yet" in caplog.text) is (_ == 0)           # each reason said once
+    assert len(pauses) == 4                                               # only the run that merged waits
     i.recalc(st)
     m = {}
     vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
@@ -376,6 +394,119 @@ def test_the_run_corrects_garmin_once_intervals_has_recalculated(tmp_path, may):
     m, reads = {}, g.reads
     vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
     assert m == {} and g.reads == reads                       # done: no Garmin request any more
+
+
+class Slowly(Intervals):
+    """Intervals recalculates the merged ride only at the n-th look after the merge, the elevation one later."""
+
+    def __init__(self, ride, st, at):
+        super().__init__(ride)
+        self.st, self.at, self.looks = st, at, 0
+
+    def activity(self, iid):
+        state = merge_state(self.st, "i100") if iid == "i100" and self.puts else None
+        if state:
+            self.looks += 1
+            new = {"icu_distance": state["distance"], **MERGED}
+            if self.looks >= self.at:
+                self.objs["i100"].update({k: v for k, v in new.items() if "e" not in k[:1] and "elevation" not in k})
+            if self.looks > self.at:
+                self.objs["i100"].update(new)
+        return super().activity(iid)
+
+
+@pytest.mark.parametrize("at, slept", [(0, [5]), (1, [5, 10]), (2, [5, 10, 15]), (3, [5, 10, 15, 30])])
+def test_the_run_that_merged_waits_for_intervals_and_corrects(tmp_path, may, pauses, at, slept):
+    st = setup(tmp_path, clock=4)[2]
+    i, g, m = Slowly(Ride(clock=4), st, at), Garmin(), {}
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
+    assert m == {"vmerge_merged": 1, "vmerge_garmin_corrected": 1} and len(g.puts) == 1
+    assert g.puts[0]["summaryDTO"]["elevationGain"] == 209.0 and pauses == slept     # complete, and seen twice
+    m = {}
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
+    assert m == {} and len(g.puts) == 1 and pauses == slept
+
+
+class VirtualFirst(Slowly):
+    """Upload mode: only the virtual ride is in Intervals; the Garmin ride exists once it was uploaded."""
+
+    def __init__(self, ride, st):
+        super().__init__(ride, st, 1)
+        self.waiting = {**self.objs.pop("i100"), "source": "UPLOAD", "external_id": f"{GID}_ACTIVITY.fit",
+                        "name": "Indoor Cycling"}
+        self.objs["i200"]["name"] = "MyWhoosh - Tempo"
+
+    def nearby_activities(self, day):
+        return self.activities(None, None)
+
+    def upload_fit(self, gid, path):
+        self.objs["i100"] = self.waiting
+        return {"created": True, "items": [{"id": "i100"}]}
+
+
+class SignedIn(GarminFake):
+    def __init__(self, connect):
+        super().__init__()
+        self.connect = connect
+        self.acts = [{"activityId": int(GID), "startTimeGMT": START[:19], "elapsedDuration": 2400.4,
+                      "activityName": "Indoor Cycling", "activityType": {"typeKey": "indoor_cycling"}}]
+
+    def writable(self):
+        return self.connect
+
+
+def test_one_sync_in_upload_mode_uploads_merges_deletes_and_corrects(tmp_path, may):
+    """Forum #331 (Michael.0000): the virtual ride first, then the Edge, then one `sync` from his own timer."""
+    st, g = setup(tmp_path, clock=4)[2], Garmin()
+    for key in ("distance", "averageSpeed", "maxSpeed"):
+        g.act["summaryDTO"][key] = None                    # no speed on the trainer: Garmin has no distance
+    i = VirtualFirst(Ride(clock=4), st)
+    settings = on(virtual_merge_garmin=True, virtual_merge_delete=True, virtual_merge_name=True, data_dir=tmp_path,
+                  timezone=ZoneInfo("Europe/Berlin"))
+    m = sync.sync_activities(settings, SignedIn(g), i, st, apply=True, allow_upload=True, activity_days=2,
+                             today=date(2026, 5, 29), catch_up=True)
+    assert (m["uploaded"], m["vmerge_merged"], m["vmerge_deleted"], m["vmerge_garmin_corrected"]) == (1, 1, 1, 1)
+    s = g.act["summaryDTO"]
+    assert s["distance"] == merge_state(st, "i100")["distance"] and s["elevationGain"] == 209.0
+    assert g.act["activityName"] == "MyWhoosh - Tempo" and i.deleted == ["i200"]
+
+
+def test_the_wait_is_only_for_a_ride_it_can_correct(tmp_path, monkeypatch, pauses):
+    monkeypatch.setattr(vmerge_garmin, "_now", lambda: datetime(2026, 6, 20, tzinfo=timezone.utc))      # too old
+    i, st = Recalculating(Ride(clock=4)), setup(tmp_path / "a", clock=4)[2]
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics={}, garmin=Garmin())
+    monkeypatch.setattr(vmerge_garmin, "_now", lambda: datetime(2026, 5, 29, 12, tzinfo=timezone.utc))
+    i, st, m = Recalculating(Ride(clock=4)), setup(tmp_path / "b", clock=4)[2], {}
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m,
+                      garmin=SimpleNamespace())                                                     # key alone
+    assert m == {"vmerge_merged": 1, "vmerge_garmin_no_sign_in": 1}
+    i, st = Recalculating(Ride(clock=4)), setup(tmp_path / "c", clock=4)[2]
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics={}, garmin=Garmin(),
+                      garmin_days=None, garmin_again=True)                       # merge-virtual --from … --garmin
+    vmerge.merge_pass(on(), Recalculating(Ride(clock=4)), setup(tmp_path / "d", clock=4)[2], None, None, apply=True,
+                      metrics={}, garmin=Garmin())                                                  # switched off
+    assert pauses == []
+
+
+def test_a_look_that_fails_does_not_end_the_wait_but_a_break_does(tmp_path, may, pauses):
+    st = setup(tmp_path, clock=4)[2]
+    i, g, m = Slowly(Ride(clock=4), st, 0), Garmin(), {}
+    real, fail = i.activity, [http_error(502)]
+
+    def activity(iid):
+        if st.get_meta("vmerge:i100") and fail:
+            raise fail.pop()
+        return real(iid)
+    i.activity = activity
+    vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics=m, garmin=g)
+    assert m == {"vmerge_merged": 1, "vmerge_garmin_corrected": 1} and pauses == [5, 10]
+    st = setup(tmp_path / "b", clock=4)[2]
+    i = Slowly(Ride(clock=4), st, 0)
+    real = i.activity
+    fail.append(http_error(429))
+    i.activity = activity
+    with pytest.raises(requests.HTTPError):                # Intervals asked for a break: the whole run pauses
+        vmerge.merge_pass(on(virtual_merge_garmin=True), i, st, None, None, apply=True, metrics={}, garmin=g)
 
 
 def test_the_run_writes_nothing_on_garmin_unless_switched_on(tmp_path, may):

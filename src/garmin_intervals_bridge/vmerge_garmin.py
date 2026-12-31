@@ -14,7 +14,8 @@ values on the Garmin activity as well – the way Garmin Connect's own "Edit" do
   name given in Intervals by hand.
 - Only an activity nobody has edited: Garmin marks an activity as no longer original once it was
   edited, and one edited by hand is left alone. Only the same ride: start within two minutes, as long.
-- Never in the run that merged the ride: Intervals recalculates it after the write.
+- Only once Intervals has recalculated the merged ride: the run that merged it waits up to a minute for
+  that; what is not ready by then comes with the next full run.
 - Read back after the write. The values before are kept; `merge-virtual <id> --garmin-undo` puts them
   back (a value Garmin did not have before stays: Garmin keeps a value it was given).
 - Only with a Garmin sign-in (direct or hybrid): Garmin's Personal API only reads.
@@ -44,6 +45,8 @@ GARMIN_KEY = "vmerge-garmin:"          # + Garmin activity's Intervals id: what 
 NOTICE_KEY = "vmerge-garmin-notice"    # the hint that this needs a Garmin sign-in, logged once
 AUTO_DAYS = 14                         # the scheduled runs correct rides this recent; older ones by hand
 MAX_ATTEMPTS = 3                       # a write that failed is tried again in this many runs, then left
+WAITS = (5, 10, 15, 30)                # seconds between the looks at a ride merged just now: a minute in all
+WAITS_KEY = "vmerge-garmin-waits:"     # + Intervals id: why it is not corrected yet, as logged last
 # Garmin's summary field, the Intervals field it is corrected from
 FIELDS = (("distance", ("icu_distance", "distance")), ("maxSpeed", ("max_speed",)),
           ("elevationGain", ("total_elevation_gain",)), ("elevationLoss", ("total_elevation_loss",)),
@@ -211,6 +214,17 @@ def _put(source: Any, gid: str, values: dict) -> list[str]:
 # One activity
 # ---------------------------------------------------------------------------
 
+def _behind(base: dict, state: dict) -> str | None:
+    """Why Intervals does not show the merged values yet; None when it does."""
+    if "latlng" not in (base.get("stream_types") or []):
+        return "the route is not on it (yet)"
+    merged = _number(state.get("distance"))
+    now = _number(base.get("icu_distance")) or _number(base.get("distance"))
+    if merged and (now is None or abs(now - merged) > max(50.0, 0.02 * merged)):
+        return "Intervals has not recalculated its distance yet"
+    return None
+
+
 def correct(base_id: str, intervals: Any, garmin: Any, store: Any, *, apply: bool, base: dict | None = None,
             again: bool = False) -> dict:
     """The merged values onto the Garmin activity behind this Intervals activity (dry run unless `apply`).
@@ -240,12 +254,9 @@ def correct(base_id: str, intervals: Any, garmin: Any, store: Any, *, apply: boo
     if not callable(getattr(garmin, "writable", None)):
         return {**plan, "outcome": "no_sign_in"}
     base = base if base is not None else intervals.activity(base_id)
-    if "latlng" not in (base.get("stream_types") or []):
-        return {**plan, "outcome": "not_now", "reason": "the route is not on it (yet)"}
-    merged = _number(state.get("distance"))
-    now = _number(base.get("icu_distance")) or _number(base.get("distance"))
-    if merged and (now is None or abs(now - merged) > max(50.0, 0.02 * merged)):
-        return {**plan, "outcome": "not_now", "reason": "Intervals has not recalculated its distance yet"}
+    behind = _behind(base, state)
+    if behind:
+        return {**plan, "outcome": "not_now", "reason": behind}
     gid = _garmin_id(base_id, base, store)
     if gid is None:
         if apply:
@@ -355,17 +366,78 @@ def _recent(item: dict, now: datetime, days: int | None) -> bool:
     return start is not None and (days is None or now - start <= timedelta(days=days))
 
 
+def _count(metrics: dict, key: str) -> None:
+    metrics[key] = metrics.get(key, 0) + 1
+
+
+def _can_write(garmin: Any, store: Any, *, apply: bool, metrics: dict) -> bool:
+    """Whether there is a Garmin sign-in at all; without one the log says so once."""
+    if callable(getattr(garmin, "writable", None)):
+        return True
+    if not store.get_meta(NOTICE_KEY):
+        log.warning("Virtual merge: correcting Garmin Connect (BRIDGE_VIRTUAL_MERGE_GARMIN) needs a Garmin "
+                    "sign-in – the Personal API only reads; nothing is written there")
+        if apply:
+            store.set_meta(NOTICE_KEY, "yes")
+    _count(metrics, "vmerge_garmin_no_sign_in")
+    return False
+
+
+def _correct_one(iid: str, intervals: Any, garmin: Any, store: Any, *, apply: bool, metrics: dict,
+                 again: bool = False, base: dict | None = None) -> bool:
+    """One ride of a scheduled run: logged and counted, never raised – but for a break Intervals asks for.
+    False: Garmin is not reachable, the rest waits for the next run."""
+    tries = int((record(store, iid) or {}).get("attempts") or 0)
+    try:
+        out = correct(iid, intervals, garmin, store, apply=apply, again=again, base=base)
+    except GarminBlocked as exc:
+        known = record(store, iid)
+        if apply and known and known.get("status") == "writing":      # blocked while writing: a try
+            _save(store, iid, {**known, "attempts": tries + 1})
+        log.warning("Virtual merge: Garmin not reachable for the correction of %s (%s); next run", iid, exc)
+        _count(metrics, "vmerge_garmin_failed")
+        return False
+    except Exception as exc:
+        if rate_limited(exc) is not None:
+            raise
+        if apply:                       # what an interrupted write kept (Garmin's values before) stays
+            _save(store, iid, {**(record(store, iid) or {}), "status": "failed", "attempts": tries + 1,
+                               "error": type(exc).__name__})
+        log.warning("Virtual merge: correction of %s on Garmin Connect failed (%s, attempt %d of %d)",
+                    iid, type(exc).__name__, tries + 1, MAX_ATTEMPTS)
+        _count(metrics, "vmerge_garmin_failed")
+        return True
+    outcome = out["outcome"]
+    if outcome == "corrected" and store.get_meta(NOTICE_KEY):
+        store.set_meta(NOTICE_KEY, "")
+    if outcome == "kept":
+        log.info("Virtual merge: Garmin activity of %s left as it is – %s", iid, out.get("reason"))
+    elif outcome == "not_now":
+        _log_waiting(store, iid, str(out.get("reason")), apply=apply)
+    elif outcome == "planned":
+        log.info("DRY-RUN would correct Garmin activity %s (%s): %s", out.get("garmin_id"), iid,
+                 ", ".join(f"{k} {_short(a)} -> {_short(b)}" for k, (a, b) in out["changes"].items()))
+    if outcome not in ("done", "not_merged"):
+        _count(metrics, f"vmerge_garmin_{outcome}")
+    return True
+
+
+def _log_waiting(store: Any, iid: str, reason: str, *, apply: bool) -> None:
+    """Why a ride is not corrected yet – said once per reason, not with every run."""
+    if store.get_meta(WAITS_KEY + iid) == reason:
+        return
+    log.info("Virtual merge: Garmin Connect not corrected yet for %s – %s; the next full run tries again", iid, reason)
+    if apply:
+        store.set_meta(WAITS_KEY + iid, reason)
+
+
 def correct_pass(intervals: Any, garmin: Any, store: Any, listed: list[dict], *, apply: bool, metrics: dict,
                  days: int | None = AUTO_DAYS, again: bool = False) -> None:
     """The merged rides of the last `days` days (None: all listed – by hand) not corrected on Garmin
-    Connect yet, once Intervals lists the route on them – never in the run that merged them: Intervals
-    recalculates a merged ride after the write. Nothing to do: no request at all. A problem is logged and
-    counted and never fails the run. `again` (by hand): rides found with nothing to correct, or left alone,
-    looked at once more."""
+    Connect yet, once Intervals lists the route on them – not those merged in this run (`correct_merged`).
+    Nothing to do: no request at all. A problem is logged and counted and never fails the run. `again`
+    (by hand): rides found with nothing to correct, or left alone, looked at once more."""
     from .vmerge import _ID, merge_state
-
-    def count(key: str) -> None:
-        metrics[key] = metrics.get(key, 0) + 1
     now = _now()
     due = []
     for item in listed:
@@ -375,44 +447,54 @@ def correct_pass(intervals: Any, garmin: Any, store: Any, listed: list[dict], *,
         state = merge_state(store, iid)
         if state and state.get("partner") and not state.get("forgotten") and _due(store, iid, again):
             due.append(iid)
-    if not due:
-        return
-    if not callable(getattr(garmin, "writable", None)):
-        if not store.get_meta(NOTICE_KEY):
-            log.warning("Virtual merge: correcting Garmin Connect (BRIDGE_VIRTUAL_MERGE_GARMIN) needs a Garmin "
-                        "sign-in – the Personal API only reads; nothing is written there")
-            if apply:
-                store.set_meta(NOTICE_KEY, "yes")
-        count("vmerge_garmin_no_sign_in")
+    if not due or not _can_write(garmin, store, apply=apply, metrics=metrics):
         return
     for iid in due:
-        tries = int((record(store, iid) or {}).get("attempts") or 0)
-        try:
-            out = correct(iid, intervals, garmin, store, apply=apply, again=again)
-        except GarminBlocked as exc:
-            known = record(store, iid)
-            if apply and known and known.get("status") == "writing":      # blocked while writing: a try
-                _save(store, iid, {**known, "attempts": tries + 1})
-            log.warning("Virtual merge: Garmin not reachable for the correction of %s (%s); next run", iid, exc)
-            count("vmerge_garmin_failed")
+        if not _correct_one(iid, intervals, garmin, store, apply=apply, metrics=metrics, again=again):
             return
-        except Exception as exc:
-            if rate_limited(exc) is not None:
-                raise
-            if apply:                       # what an interrupted write kept (Garmin's values before) stays
-                _save(store, iid, {**(record(store, iid) or {}), "status": "failed", "attempts": tries + 1,
-                                   "error": type(exc).__name__})
-            log.warning("Virtual merge: correction of %s on Garmin Connect failed (%s, attempt %d of %d)",
-                        iid, type(exc).__name__, tries + 1, MAX_ATTEMPTS)
-            count("vmerge_garmin_failed")
-            continue
-        outcome = out["outcome"]
-        if outcome == "corrected" and store.get_meta(NOTICE_KEY):
-            store.set_meta(NOTICE_KEY, "")
-        if outcome == "kept":
-            log.info("Virtual merge: Garmin activity of %s left as it is – %s", iid, out.get("reason"))
-        elif outcome == "planned":
-            log.info("DRY-RUN would correct Garmin activity %s (%s): %s", out.get("garmin_id"), iid,
-                     ", ".join(f"{k} {_short(a)} -> {_short(b)}" for k, (a, b) in out["changes"].items()))
-        if outcome not in ("done", "not_merged"):
-            count(f"vmerge_garmin_{outcome}")
+
+
+def _settled(base: dict, state: dict) -> tuple | None:
+    """The merged ride's values in Intervals; None while one of them is still missing or the old one."""
+    if _behind(base, state) or ("altitude" in (state.get("streams") or [])
+                                and _number(base.get("total_elevation_gain")) is None):
+        return None
+    return tuple(next((_number(base.get(n)) for n in names if _number(base.get(n)) is not None), None)
+                 for _, names in FIELDS)
+
+
+def correct_merged(intervals: Any, garmin: Any, store: Any, items: list[dict], *, metrics: dict,
+                   days: int | None = AUTO_DAYS) -> None:
+    """The rides merged in this run (`items`, as listed before the merge), in the same run: Intervals
+    recalculates a merged ride after the write, so the bridge looks at it for up to a minute (`WAITS`)
+    and goes on once two looks in a row show the same merged values. One that is not ready by then comes
+    with the next full run (`correct_pass`)."""
+    from .vmerge import merge_state
+    now = _now()
+    waiting = [str(x["id"]) for x in items if _recent(x, now, days) and _due(store, str(x["id"]))]
+    if not waiting or not _can_write(garmin, store, apply=True, metrics=metrics):
+        return
+    log.info("Virtual merge: up to a minute for Intervals to recalculate %s, then the values go to Garmin Connect",
+             ", ".join(waiting))
+    seen: dict = {}
+    for pause in (0, *WAITS):
+        if pause:
+            time.sleep(pause)
+        for iid in list(waiting):
+            try:
+                base = intervals.activity(iid)
+            except Exception as exc:
+                if rate_limited(exc) is not None:
+                    raise
+                continue                                    # the next look, or the next run
+            values = _settled(base, merge_state(store, iid) or {})
+            if values is not None and seen.get(iid) == values:
+                waiting.remove(iid)
+                if not _correct_one(iid, intervals, garmin, store, apply=True, metrics=metrics, base=base):
+                    return
+            seen[iid] = values
+        if not waiting:
+            return
+    for iid in waiting:
+        _log_waiting(store, iid, "Intervals has not recalculated the ride yet", apply=True)
+        _count(metrics, "vmerge_garmin_not_now")

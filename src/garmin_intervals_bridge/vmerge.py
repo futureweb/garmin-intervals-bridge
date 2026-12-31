@@ -1074,9 +1074,10 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
                garmin_days: int | None = GARMIN_DAYS, garmin_again: bool = False) -> None:
     """The scheduled part (BRIDGE_VIRTUAL_MERGE=true): every Garmin ride in the window with a
     virtual ride alongside, and every merged one whose streams a reprocess rebuilt – then, with
-    BRIDGE_VIRTUAL_MERGE_GARMIN and a `garmin` source, the merged values on Garmin Connect (of rides
-    merged in an earlier run: Intervals recalculates a merged ride after the write). Problems are logged
-    and counted; they never fail the run they are part of."""
+    BRIDGE_VIRTUAL_MERGE_GARMIN and a `garmin` source, the merged values on Garmin Connect: of rides
+    merged in an earlier run, then of those merged now, once Intervals has recalculated them (not by
+    hand, `garmin_again`: a long range would wait for each). Problems are logged and counted; they
+    never fail the run they are part of."""
     if not getattr(settings, "virtual_merge", False):
         return
     delete = bool(getattr(settings, "virtual_merge_delete", False))
@@ -1144,7 +1145,11 @@ def merge_pass(settings: Any, intervals: Any, store: Any, oldest: Any, newest: A
         elif deleted.startswith("kept"):
             count("vmerge_delete_kept")
     if garmin is not None and getattr(settings, "virtual_merge_garmin", False):
-        from .vmerge_garmin import correct_pass
+        from .vmerge_garmin import correct_merged, correct_pass
         earlier = [x for x in listed if not (isinstance(x, dict) and str(x.get("id")) in written)]
         correct_pass(intervals, garmin, store, earlier, apply=apply, metrics=metrics, days=garmin_days,
                      again=garmin_again)
+        if written and not garmin_again:
+            correct_merged(intervals, garmin, store,
+                           [x for x in listed if isinstance(x, dict) and str(x.get("id")) in written],
+                           metrics=metrics, days=garmin_days)

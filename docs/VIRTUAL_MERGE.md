@@ -98,9 +98,9 @@ corrects that activity on Garmin Connect as well, the way Garmin Connect's own *
 - **The name.** Garmin passes every edit on to Intervals, and Intervals then takes Garmin's name. So
   where the two names differ, Garmin's takes the one in Intervals – the virtual ride's
   (`BRIDGE_VIRTUAL_MERGE_NAME`) or one you gave it there – and the edit renames nothing.
-- **When:** once Intervals has recalculated the merged ride – never in the run that merged it,
-  usually with the next full run. The scheduled runs correct rides of the last 14 days; older ones by
-  hand (below). Each ride once; a write that failed is tried in three runs, and one that broke off is
+- **When:** once Intervals has recalculated the merged ride. The run that merged it waits for that, up
+  to a minute; if it takes longer, the log says so and the next full run does it (or your next `sync`).
+  The scheduled runs correct rides of the last 14 days; older ones by hand (below). Each ride once; a write that failed is tried in three runs, and one that broke off is
   finished from where it stopped, with Garmin's values from before kept.
 - **Checked:** read back after the write. What Garmin showed before is kept; `merge-virtual <id>
   --garmin-undo --apply` puts it back – except a value Garmin had none of before (elevation, say),
@@ -151,4 +151,5 @@ next to a running bridge, and needs no Garmin sign-in – except `--garmin` and 
 
 One request for the activity list per pass; a ride without a virtual partner costs nothing more.
 For a pair: the two rides' streams, one write. The correction on Garmin Connect: the merged ride once
-more from Intervals, and from Garmin the activity, one write and the activity again to check it.
+more from Intervals (in the run that merged it two to five times, until it is recalculated), and from
+Garmin the activity, one write and the activity again to check it.
