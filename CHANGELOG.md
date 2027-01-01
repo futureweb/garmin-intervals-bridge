@@ -9,6 +9,15 @@
   next full run – with one `sync` a day from a timer of your own, a day later, and the log did not say so. Now the run
   that merged the ride waits up to a minute for Intervals and then corrects Garmin Connect. If Intervals takes longer,
   or the Garmin sign-in is not there, the log says why it waits for the next full run.
+- **A wellness backfill started again gets to work at once**: days already done no longer cost the pause between days
+  (2 seconds each, 12 minutes for a year).
+
+### Fixed
+
+- **A backfill that was interrupted in the middle of a day completes that day**, for example when the laptop went to
+  sleep. If only one or two of a wellness day's requests failed, the day counted as done, and the same backfill started
+  again skipped it; only `--force-wellness` read it once more. Now it reads what is missing, and only that, and the log
+  names the days at the end. The same after an outage of the Garmin sign-in (source `hybrid`) and for `backup --from`.
 
 ## 0.14.9 — 2026-12-31
 

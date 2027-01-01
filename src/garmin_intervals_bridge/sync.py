@@ -23,7 +23,7 @@ from .enrich import (
     settled as summary_settled,
 )
 from .fit import NOT_FIT_SUFFIXES, InvalidFIT, NotFIT, decode_fit, sha256, validate_fit, wellness_bundle_index
-from .garmin import ESSENTIAL_ENDPOINTS, EXTRA_KEYS, GarminBlocked, _status_code
+from .garmin import DAY_ENDPOINTS, ESSENTIAL_ENDPOINTS, EXTRA_KEYS, GarminBlocked, _status_code
 from .intake import fit_intake_values, intake_values, write_intake
 from .intervals import rate_limited, refused
 from .mapping import (
@@ -1222,11 +1222,14 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
     without_status = []                  # archived days whose read left out Garmin's training status
     shown: dict = {}                     # a forced sync: today in Intervals before anything is written
     night_in = False                     # and whether it read last night
-    for index, day in enumerate(day_list):
-        if pause_seconds and index:
+    incomplete = []                      # a backfill: days some endpoint of which did not answer
+    worked = False                       # the day before was read or written, not skipped
+    for day in day_list:
+        if pause_seconds and worked:
             time.sleep(pause_seconds)
+        worked = False
         fetched, written = store.wellness_state(day)
-        raw = None
+        raw, missed = None, ()
         if from_archive:
             raw = store.load_snapshot(day)
             if raw is None:
@@ -1236,17 +1239,20 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
             if "daily_training_status" not in (raw.get("data") or {}):
                 without_status.append(day)
         elif not force and not wellness_due(day, current, fetched, midnight, refresh):
-            if written or not apply:
-                metrics["days_skipped_recent"] += 1
-                continue
-            # Fetched by a dry run and never written: map the archived snapshot, do not ask again.
-            raw = store.load_snapshot(day)
-            if raw is not None:
-                metrics["days_from_archive"] += 1
+            missed = missed_endpoints(garmin, store, day, endpoints)     # the connection broke in the middle of it
+            if not missed:
+                if written or not apply:
+                    metrics["days_skipped_recent"] += 1
+                    continue
+                # Fetched by a dry run and never written: map the archived snapshot, do not ask again.
+                raw = store.load_snapshot(day)
+                if raw is not None:
+                    metrics["days_from_archive"] += 1
+        worked = True
         if raw is None:
             # The first read of a day (and the one after midnight) takes every endpoint; the
             # refreshes within a day only the measurements, which is what changes during a day.
-            chosen = (endpoints if endpoints is not None
+            chosen = (missed if missed else endpoints if endpoints is not None
                       else None if fetched is None or fetched < midnight else ESSENTIAL_ENDPOINTS)
             tonight = force and days is None and day == current
             if tonight:
@@ -1254,13 +1260,17 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
                 in_intervals = _official_sleep(store, day, shown)
                 if chosen and not store.get_meta(f"wellness:morning:{day}"):     # also what the morning read brings
                     chosen = tuple(dict.fromkeys((*chosen, *MORNING_ENDPOINTS)))
-            raw = garmin.snapshot(day, **({"endpoints": chosen} if chosen else {}))
+            fresh = garmin.snapshot(day, **({"endpoints": chosen} if chosen else {}))
             if day < current:
-                raw["final"] = True
+                fresh["final"] = True
             # a full read too: an endpoint that failed this time keeps what the archive had
-            raw = _merge_partial(store.load_snapshot(day), raw)
+            raw = _merge_partial(store.load_snapshot(day), fresh)
             store.save_snapshot(day, raw)
             metrics["days_checked"] += 1
+            if days is not None and (transient_errors(fresh) or fresh.get("deferred")):
+                incomplete.append(day)
+            if missed and not fresh.get("data") and (written or not apply):
+                continue                                 # still no answer: nothing new to write
             if not raw.get("data"):
                 log.warning("No Garmin wellness payload for %s; not marking complete", day)
                 continue
@@ -1287,6 +1297,13 @@ def sync_wellness(settings: Settings, garmin: Any, intervals: Any, store: Store,
                                              lookback=wellness_days, throttle=False).items():
                 metrics[key] = metrics[key] + value if key in metrics and isinstance(value, (int, list)) else value
         _advise(settings, intervals, store, current, now, metrics, apply=apply, asked=True)
+    if incomplete:
+        metrics["days_incomplete"] = len(incomplete)
+        log.info("Garmin did not answer everything for %d days (%s%s): the same backfill again reads only what is "
+                 "missing%s", len(incomplete), ", ".join(str(d) for d in incomplete[:5]),
+                 " ..." if len(incomplete) > 5 else "",
+                 ", once the Garmin sign-in works again (after an outage: in 15 minutes)"
+                 if getattr(garmin, "direct_unavailable", False) else "")
     if without_status:
         # a backfill reads it only on request: the load fields cannot come from the archive for these
         log.info("%d archived days (%s to %s) have no training status, the source of the load fields: "
@@ -1325,6 +1342,26 @@ def transient_errors(raw: dict) -> list[str]:
                 and (code is None or code.group(1).startswith("5"))):
             out.append(key)
     return out
+
+
+def missed_endpoints(garmin: Any, store: Store, day: date, endpoints: tuple[str, ...] | None = None
+                     ) -> tuple[str, ...]:
+    """What an earlier read of this day asked for and did not get for a passing reason: a connection that broke
+    (a laptop that went to sleep in the middle of a backfill), a Garmin sign-in that had to wait. Only among
+    `endpoints`, when given.
+
+    Of the ones Garmin answered with a server error at most two at a time: should they fail for good on
+    this day, they must not look like an outage (three in a row) and hold up the days after it."""
+    try:
+        raw = store.load_snapshot(day) or {}
+    except (OSError, ValueError):
+        return ()
+    failed = transient_errors(raw)
+    answered = [k for k in failed if re.search(r"\b5\d\d$", str(raw["errors"][k]))]
+    wanted = set(failed) - set(answered[2:])
+    if raw.get("deferred") and not getattr(garmin, "direct_unavailable", False):
+        wanted |= set(raw["deferred"])
+    return tuple(k for k in (endpoints or DAY_ENDPOINTS) if k in wanted)
 
 
 def unreadable_errors(raw: dict) -> list[str]:

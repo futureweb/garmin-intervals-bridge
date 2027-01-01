@@ -52,8 +52,9 @@ garmin-intervals-bridge backup --from 2020-01-01
 
 It takes everything from that day on: activities, wellness (about 30 requests per day:
 `--endpoints standard` reads 15) and the account with its history. Days already backed up
-are skipped (`--force` reads them again). Years of history take hours; the pause between
-days (`--pause`, default 2 seconds) keeps it polite.
+are skipped (`--force` reads them again); of a day Garmin did not answer completely, only
+what is missing is read. Years of history take hours; the pause between days (`--pause`,
+default 2 seconds) keeps it polite.
 
 ## Later on Intervals.icu?
 

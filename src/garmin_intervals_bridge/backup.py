@@ -175,7 +175,9 @@ def backup_once(settings: Any, garmin: Any, store: Any, *, now: datetime | None 
 
 def backup_range(settings: Any, garmin: Any, store: Any, *, start: date, end: date, scopes: set[str],
                  endpoints: tuple[str, ...] | None = None, pause: float = 2.0, force: bool = False) -> dict:
-    """The past: activities, wellness (days already on disk are skipped unless `force`), the account."""
+    """The past: activities, wellness (days already on disk are skipped unless `force`; of a day Garmin did
+    not answer completely only what is missing is read), the account."""
+    from .sync import missed_endpoints
     metrics = new_metrics()
     today = datetime.now(settings.timezone).date()
     if "activities" in scopes:
@@ -184,9 +186,10 @@ def backup_range(settings: Any, garmin: Any, store: Any, *, start: date, end: da
     if "wellness" in scopes:
         day, last = start, min(end, today - timedelta(days=1))      # wellness: only finished days
         while day <= last:
-            if force or store.load_snapshot(day) is None or endpoints:
+            missed = () if force or endpoints else missed_endpoints(garmin, store, day)
+            if force or store.load_snapshot(day) is None or endpoints or missed:
                 try:
-                    _wellness_day(day, garmin, store, metrics, endpoints, files=True)
+                    _wellness_day(day, garmin, store, metrics, endpoints or missed or None, files=True)
                     store.set_meta(READS_KEY + day.isoformat(), f"2@{time.time():.0f}")   # the past is final
                 except GarminBlocked:
                     raise

@@ -37,8 +37,10 @@ Where the bridge stands and where it goes. Ideas and reports:
 Asked for in the [feature request](https://forum.intervals.icu/t/api-upload-a-file-onto-an-existing-activity-and-a-new-activity-webhook-for-api-key-users/132953):
 
 - ~~Upload a file onto an existing activity~~ – there since October 2026
-  (`POST /activity/{id}/file`), swap mode's default now. Asked: whether the activity's source
-  should then stop saying Garmin's import, keeping the link to the Garmin activity.
+  (`POST /activity/{id}/file`), swap mode's default now. The source keeps saying Garmin's import, but
+  such a file [should be considered the athlete's own data](https://forum.intervals.icu/t/132953/14);
+  Intervals will very likely add a flag for data from Garmin's API (December 2026). Once it exists: check
+  that a replaced file clears it, also one replaced before.
 - **Being told about a new activity** (a webhook per API key, or an event stream) instead of
   asking every few minutes.
 

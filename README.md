@@ -276,7 +276,9 @@ thing it ever writes there is the corrected values of a merged virtual ride, and
   *replace file*, `POST /activity/{id}/file`). Same id and link; name, description,
   comments, edited intervals, RPE, gear and tags stay (intervals nobody edited are found anew
   in the complete file); **nothing is deleted**. Intervals
-  still shows the activity as Garmin's import (`source: GARMIN_CONNECT`). Works for the
+  still shows the activity as Garmin's import (`source: GARMIN_CONNECT`), but its developer
+  considers the replaced file [your own data](https://forum.intervals.icu/t/132953/14)
+  and will very likely add a flag for where the data came from. Works for the
   past too: `backfill --scope activities --from DATE --swap --apply`. It replaces every copy that
   is not the original byte for byte, also where Garmin left nothing out: Intervals then holds the
   original itself. The bridge does not write the training load here either, but Intervals reads the
@@ -401,7 +403,9 @@ garmin-intervals-bridge backfill --scope wellness --from 2025-01-01 --pause 3 --
 A backfill reads fifteen endpoints per day by default: the per-day measurements plus
 endurance & hill score and race predictions (`--endpoints essential` for the twelve
 measurements only, `--endpoints all` for every endpoint). It pauses between days and
-skips days already fetched, so it can be interrupted and resumed. To add endpoints to
+skips days already fetched, so it can be interrupted and resumed: start the same line again,
+also after the computer went to sleep or the connection broke. Of a day Garmin did not answer
+completely it then reads only what is missing. To add endpoints to
 days backfilled before, name them and force the re-read, e.g.
 `--endpoints endurance_score,hill_score,race_predictions --force-wellness`.
 Fields a new version added come for the last 14 days by themselves after the update
