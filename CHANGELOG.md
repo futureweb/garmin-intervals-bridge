@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.14.10 — 2027-01-01
+
+A backfill that was interrupted completes what it missed, and a merged virtual ride is corrected on Garmin Connect in
+the same run.
 
 ### Changed
 
